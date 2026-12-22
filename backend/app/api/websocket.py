@@ -145,6 +145,8 @@ def check_emergency_conditions(detections: list, emergency_state: EmergencyState
     """
     alerts = []
     now = time.time()
+    if emergency_state.last_distances is None:
+        emergency_state.last_distances = {}
 
     for det in detections:
         label = det.get("label", "").lower()
@@ -253,7 +255,7 @@ async def get_optional_ws_user_id(
         payload = verify_token(token)
         if payload and payload.get("type") == "access":
             user_id = payload.get("sub")
-            if user_id and not token_manager.is_blacklisted(token):
+            if user_id and (token_manager is None or not token_manager.is_blacklisted(token)):
                 return user_id
 
     # Development fallback: generate a temporary token/user

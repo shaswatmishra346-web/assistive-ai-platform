@@ -98,7 +98,7 @@ async def detect_objects(request: FrameRequest, user_id: str = Depends(get_curre
     # Format detections with distance and direction estimation
     image_height, image_width = img.shape[:2]
     formatted_detections = [
-        format_detection(det, image_width, image_height, DEFAULT_FOCAL_FACTOR)
+        Detection(**format_detection(det, image_width, image_height, DEFAULT_FOCAL_FACTOR))
         for det in raw_detections
     ]
 

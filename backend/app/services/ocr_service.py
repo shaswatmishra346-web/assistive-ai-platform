@@ -699,7 +699,7 @@ class OCRService:
         correction_rate = correction_count / max(len(self.last_results), 1)
         lm_correction_rate = lm_correction_count / max(len(self.last_results), 1)
 
-        stats = {
+        stats: dict[str, Any] = {
             'avg_processing_time_ms': avg_time,
             'texts_processed': self.text_count,
             'total_processing_time_ms': sum(self.processing_times),

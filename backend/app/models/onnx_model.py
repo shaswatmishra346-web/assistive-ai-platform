@@ -196,7 +196,7 @@ class ONNXObjectDetector:
         # Apply Non-Maximum Suppression
         indices = cv2.dnn.NMSBoxes(
             bboxes=np.column_stack([x1, y1, x2 - x1, y2 - y1]).tolist(),
-            scores=np.asarray(confidences).tolist(),
+            scores=np.asarray(confidences).tolist(),  # type: ignore[attr-defined]
             score_threshold=self.confidence_threshold,
             nms_threshold=self.iou_threshold
         )
