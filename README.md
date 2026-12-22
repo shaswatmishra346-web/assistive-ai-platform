@@ -1,251 +1,338 @@
-# Assistive AI Platform
+<p align="center">
+  <img src="./assets/banner.svg" alt="Assistive AI Platform — Real-time computer vision and spatial audio guidance" width="100%" />
+</p>
 
-Real-time computer vision for visually impaired navigation. Phone camera → audio descriptions of surroundings. Works offline.
+<p align="center">
+  <img src="https://img.shields.io/badge/Python-3.12-0E3A8A?style=flat-square&logo=python&logoColor=white" alt="Python 3.12" />
+  <img src="https://img.shields.io/badge/FastAPI-0.104+-0B6B3A?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI" />
+  <img src="https://img.shields.io/badge/Next.js-14-111316?style=flat-square&logo=next.js&logoColor=white" alt="Next.js 14" />
+  <img src="https://img.shields.io/badge/ONNX_Runtime-YOLOv8n-0E3A8A?style=flat-square" alt="ONNX Runtime YOLOv8n" />
+  <img src="https://img.shields.io/badge/Accessibility-WCAG_2.2_AA-FFD000?style=flat-square&labelColor=111316" alt="WCAG 2.2 AA" />
+  <img src="https://img.shields.io/badge/Tests-133_Passing-0B6B3A?style=flat-square" alt="133 Unit Tests Passing" />
+  <img src="https://img.shields.io/badge/License-MIT-37404C?style=flat-square" alt="MIT License" />
+</p>
 
-## What it does
+<p align="center">
+  <strong>Turn a camera feed or photo into prioritized spoken guidance — offline-first, no cloud account, no video leaving your device.</strong>
+</p>
 
-Point your phone camera at the world. Hear: "Person left, 2 meters." "Text: Exit sign." "Stairs down, 1 meter." Runs at ~15 FPS on a mid-range phone. No cloud, no account, no data leaves the device.
+<p align="center">
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#system-architecture">Architecture</a> ·
+  <a href="#api--websocket-reference">API Reference</a> ·
+  <a href="#accessibility--keyboard-shortcuts">Accessibility</a> ·
+  <a href="#testing--verification">Testing</a>
+</p>
 
-**Core capabilities:**
-- Object detection (YOLOv8n ONNX) — 80 classes, distance + direction
-- Scene description (BLIP / LLaVA) — natural language summaries
-- OCR (EasyOCR + DistilBERT post-correction) — reads signs, labels, menus
-- TTS (pyttsx3 offline, Web Speech API in browser) — speaks everything
-- Emergency alerts — proximity warnings for vehicles, stairs, drop-offs
-- Offline-first — detection + OCR work without internet; VLM falls back gracefully
+---
 
-## Who this is for
+## Overview
 
-- Visually impaired users navigating unfamiliar spaces
-- O&M trainers as a teaching aid
-- Researchers in assistive tech / edge CV
-- Anyone building accessible applications
+**Assistive AI Platform** is a real-time multimodal computer vision system designed to help blind and low-vision users navigate unfamiliar environments with clear, calm, and prioritized audio feedback.
 
-## Architecture (the short version)
+Point your camera forward (or upload any photo) and the platform combines **YOLOv8n object detection**, **EasyOCR text recognition**, **BLIP / LLaVA scene description**, and **Web Speech API text-to-speech** into one accessible web interface built around the **Daylight Wayfinding Signal** design system.
 
+### Key Capabilities
+
+| Capability | Technology | What It Does |
+| :--- | :--- | :--- |
+| **Object Detection** | YOLOv8n (ONNX Runtime) | Detects 80+ everyday COCO object classes with bounding-box overlays and confidence bars. |
+| **Spatial Field Guidance** | Monocular geometry heuristic | Maps detections to `LEFT` / `AHEAD` / `RIGHT` directional zones with approximate distance in meters. |
+| **Scene Description** | BLIP / LLaVA + fallback chain | Generates natural-language scene summaries; degrades gracefully (`VLM → Detection Summary → Static`). |
+| **Text Recognition (OCR)** | EasyOCR + post-correction | Reads signs, doors, labels, and printed text with digit/letter cleanup, polygon overlay, and one-tap copy. |
+| **Hazard Priority Alerts** | Proximity & approach-rate rules | Debounced assertive voice warnings and visual rings when people or vehicles enter `<1.5 m` range. |
+| **Dual TTS Output** | Web Speech API & `pyttsx3` | Instant zero-latency browser speech with adjustable rate, volume, mute, and emergency interrupt. |
+| **Photo Upload Fallback** | Built-in client pipeline | Lets anyone test detection, OCR, and scene description on desktops without a webcam. |
+| **Offline-First Design** | Local inference + in-memory fallback | Core detection, OCR, TTS, and alerts run locally. Redis is optional in development. |
+
+---
+
+## Interface & Accessibility
+
+Designed for **both** outdoor/daylight mobile use and brightly lit desktop projector evaluations:
+
+- **Daylight Wayfinding Signal** default theme (`#F3F4F0` enamel ground, `#0E3A8A` transit-cobalt structural bars, `#FFD000` tactile signal highlights).
+- **True High-Contrast Mode (`H`)**: flips to pure `#000000` / `#FFFFFF` / `#FFE500` AAA plates with 2px borders (persisted in `localStorage`).
+- **Self-hosted offline typography**: **Archivo** (display), **Atkinson Hyperlegible** (Braille Institute low-vision body face so `I`, `l`, `1`, `O`, `0` stay unmistakable), and **JetBrains Mono** (measurements, keycaps, API JSON).
+- **Interactive Guidance Board** on `/` with clickable `Crosswalk`, `Corridor`, and `Door Sign` sample scenes powered by live browser speech synthesis.
+- **Full screen-reader support**: semantic landmarks (single `<main>`), skip links, assertive ARIA live regions for proximity alerts, polite live regions for scene descriptions/telemetry, and `prefers-reduced-motion` support.
+
+### Keyboard Shortcuts (`/app`)
+
+| Key | Action |
+| :--- | :--- |
+| `D` | Force-generate and describe current scene (`force_describe: true`) |
+| `O` | Announce detected objects sorted by nearest distance |
+| `R` | Read all recognized OCR text aloud |
+| `Space` | Pause / resume live camera frame streaming |
+| `M` | Mute / unmute speech output |
+| `H` | Toggle WCAG AAA high-contrast mode |
+| `?` | Open keyboard shortcuts modal |
+| `Esc` | Stop speaking immediately or close modal |
+
+---
+
+## System Architecture
+
+```mermaid
+flowchart LR
+    subgraph Client ["Frontend (Next.js 14 + TypeScript)"]
+        CAM["Webcam / Photo Upload\n(<=960px JPEG)"]
+        UI["Wayfinding UI\nCanvas Overlay + Spatial Field"]
+        TTS_C["Web Speech API\nPriority Audio"]
+    end
+
+    subgraph Server ["Backend (FastAPI + Uvicorn)"]
+        WS["WebSocket /ws/{client_id}\nBackpressure Queue + Lock"]
+        POOL["ThreadPoolExecutor\n(Parallel Non-Blocking)"]
+        YOLO["YOLOv8n ONNX\nObject Detection"]
+        OCR["EasyOCR\nText + Post-Correction"]
+        VLM["BLIP / LLaVA\nThrottled Fallback Chain"]
+        ALERT["Hazard Engine\nProximity + Approach"]
+    end
+
+    CAM -- "base64 JPEG" --> WS
+    WS --> POOL
+    POOL --> YOLO
+    POOL --> OCR
+    POOL -. "throttled / force_describe" .-> VLM
+    YOLO --> ALERT
+    YOLO --> WS
+    OCR --> WS
+    VLM --> WS
+    ALERT --> WS
+    WS -- "JSON + FPS + latency_ms" --> UI
+    UI --> TTS_C
 ```
-Frontend (Next.js 14) ←→ WebSocket ←→ Backend (FastAPI)
-                                    ↓
-                         ThreadPoolExecutor (4 workers)
-                                    ↓
-                    ┌────────┬────────┬────────┬────────┐
-                    │ YOLOv8 │ BLIP/  │EasyOCR │  TTS   │
-                    │ (ONNX) │ LLaVA  │ + MLM  │        │
-                    └────────┴────────┴────────┴────────┘
-```
 
-- **Frontend**: Next.js 14 App Router, TypeScript, Tailwind, Radix UI. Camera via react-webcam. Audio via Web Speech API. PWA-ready.
-- **Backend**: FastAPI + Uvicorn. ONNX Runtime for YOLO, Transformers for VLM, EasyOCR for text. Redis for token blacklist (memory fallback). Structured JSON logging.
-- **Real-time**: WebSocket at `/ws/{client_id}`. Client sends base64 JPEG (~500KB, 1920px max) at ~15 FPS. Server returns detections, OCR, scene description, alerts, latency, FPS.
-- **Inference**: 4-worker thread pool keeps event loop free. All three models run in parallel per frame.
-- **Auth**: JWT (HS256), 30min access / 7day refresh. Dev mode works without token.
+- **Non-blocking inference**: YOLOv8n and EasyOCR run in parallel inside `INFERENCE_EXECUTOR` via `asyncio.gather`, keeping the FastAPI event loop responsive.
+- **Smart VLM throttling**: Heavy BLIP/LLaVA captioning runs on the first frame, every ~2 seconds, or immediately when the user triggers **Describe Now** (`D`).
+- **Telemetry**: Every WebSocket payload includes real `latency_ms`, rolling `fps`, `frame_width`, and `frame_height` for pixel-aligned canvas bounding boxes.
 
-## Quick start
+---
 
-### Docker (easiest)
+## Quick Start
+
+### Prerequisites
+
+- **Python** 3.10+ (tested on Python 3.12)
+- **Node.js** 18+ and npm
+- *(Optional)* **Redis** for shared token blacklisting & caching (automatically falls back to in-memory storage in development)
+
+### Option 1: Local Development
+
+**1. Clone the repository**
 
 ```bash
 git clone https://github.com/shaswatmishra346-web/assistive-ai-platform.git
 cd assistive-ai-platform
-
-# REQUIRED: generate a secret key
-cp backend/.env.example backend/.env
-# Edit backend/.env → SECRET_KEY=$(openssl rand -hex 32)
-
-docker-compose up --build -d
-
-# Verify
-curl http://localhost:8000/health
-# Frontend at http://localhost:3000
 ```
 
-### Local development
+**2. Start the Backend (FastAPI)**
 
-**Backend:**
 ```bash
 cd backend
 python -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
+
+# Windows
+venv\Scripts\activate
+# macOS / Linux
+source venv/bin/activate
+
 pip install -r requirements.txt
-cp .env.example .env  # set SECRET_KEY
-redis-server  # required
+cp .env.example .env
+# Edit backend/.env and set SECRET_KEY (generate with: openssl rand -hex 32)
+
 uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-**Frontend:**
+**3. Start the Frontend (Next.js 14)**
+
 ```bash
 cd frontend
 npm install
-echo "NEXT_PUBLIC_BACKEND_URL=http://localhost:8000" > .env.local
+echo NEXT_PUBLIC_BACKEND_URL=http://localhost:8000 > .env.local
 npm run dev
 ```
 
-**Models:** YOLOv8n ONNX downloads automatically on first run (~6 MB). For VLM offline, download BLIP-base and set `VLM_LOCAL_MODEL_PATH` in `.env`.
+Open **`http://localhost:3000`** (or jump directly to **`http://localhost:3000/app`**).
 
-## Project structure (what matters)
+> **Note:** On the first run, the backend automatically initializes `yolov8n.onnx` and loads the BLIP captioning model (~500 MB) if internet access is available. For fully offline VLM usage, set `VLM_LOCAL_MODEL_PATH` in `backend/.env`.
 
-```
-backend/
-├── app/
-│   ├── api/
-│   │   ├── websocket.py      # Main real-time endpoint (20KB)
-│   │   ├── inference.py      # REST: /api/detect
-│   │   ├── ocr.py            # REST: /api/ocr
-│   │   ├── vlm.py            # REST: /api/describe
-│   │   └── tts.py            # REST: /api/speak
-│   ├── core/
-│   │   ├── config.py         # Pydantic Settings (all env-driven)
-│   │   ├── auth.py           # JWT + Redis token blacklist
-│   │   └── geometry.py       # Distance/direction from bbox
-│   ├── models/
-│   │   └── onnx_model.py     # YOLOv8 ONNX wrapper
-│   ├── services/
-│   │   ├── object_detection_service.py
-│   │   ├── vlm_service.py    # BLIP/LLaVA with fallback chain
-│   │   ├── ocr_service.py    # EasyOCR + MLM post-processing
-│   │   └── tts_service.py    # pyttsx3 wrapper
-│   └── main.py               # App entry, lifespan, health
-└── requirements.txt
-
-frontend/
-├── pages/app.tsx             # Main real-time view (27KB)
-├── src/components/app/       # CameraView, DetectionList, SceneDescriptionPanel, OCRPanel, StatsBar
-├── src/components/ui/        # Design system (Button, Card, Badge, etc.)
-├── src/hooks/                # Custom React hooks
-├── tailwind.config.ts        # Custom design tokens
-└── package.json
-```
-
-## API (the endpoints you'll actually use)
-
-| Method | Endpoint | What it does |
-|--------|----------|--------------|
-| GET | `/health` | Full health check (all services) |
-| POST | `/api/detect` | Object detection (base64 → detections) |
-| POST | `/api/ocr` | Text recognition (base64 → text + bboxes) |
-| POST | `/api/describe` | Scene description (base64 → caption) |
-| POST | `/api/speak` | TTS (text → audio) |
-| WS | `/ws/{client_id}` | Real-time frame streaming |
-
-**WebSocket message format:**
-```json
-// Client → Server
-{"frame": "base64_jpeg", "timestamp": 1234567890.123, "client_id": "abc"}
-
-// Server → Client
-{
-  "detections": [{"bbox": [x1,y1,x2,y2], "label": "person", "confidence": 0.92, "distance": 2.3, "direction": "center"}],
-  "ocr_results": [{"text": "EXIT", "confidence": 0.87, "bbox": [...]}],
-  "scene_description": "A hallway with a person near a door.",
-  "vlm_source": "blip",
-  "emergency_alerts": [{"type": "proximity", "label": "car", "distance": 0.8, "message": "Warning: car at 0.8m left"}],
-  "latency_ms": 42,
-  "fps": 23.5
-}
-```
-
-## Configuration (backend/.env)
-
-| Variable | Required | Notes |
-|----------|----------|-------|
-| `SECRET_KEY` | **YES** | `openssl rand -hex 32` |
-| `ENVIRONMENT` | No | `development` / `staging` / `production` |
-| `REDIS_HOST` | No | Default `localhost` |
-| `VLM_MODEL_NAME` | No | HF model ID or `local` for offline |
-| `VLM_LOCAL_MODEL_PATH` | No | Path if using local VLM |
-| `ALLOWED_ORIGINS` | No | Comma-separated, no wildcards in prod |
-| `RATE_LIMIT_ENABLED` | No | Enable in production |
-| `MAX_FRAME_SIZE_BYTES` | No | Default 524288 (500KB) |
-
-Frontend only needs `NEXT_PUBLIC_BACKEND_URL` in `.env.local`.
-
-## Testing
+### Option 2: Docker Compose
 
 ```bash
-# Backend
-cd backend && pytest                    # All tests
-pytest --cov=app --cov-report=html      # With coverage
-pytest tests/test_detection.py -v       # Single file
+cp backend/.env.example backend/.env
+# Edit backend/.env and set a strong SECRET_KEY
 
-# Frontend
-cd frontend && npm run lint             # ESLint
-npx tsc --noEmit                        # Type check
-npm run build                           # Build verification
+docker-compose up --build -d
+
+# Verify backend health
+curl http://localhost:8000/health
 ```
 
-**Manual checklist:**
-- [ ] WebSocket connects, receives frames
-- [ ] Detections draw correctly with distance/direction
-- [ ] OCR reads text, speaks it
-- [ ] Scene description generates + speaks
-- [ ] Emergency alerts fire for close objects (<1.5m)
-- [ ] High contrast mode toggles
-- [ ] Keyboard navigation works end-to-end
-- [ ] Screen reader (NVDA/JAWS/VoiceOver) announces updates
-- [ ] Mobile back camera works
-- [ ] PWA installs, works offline
-
-## Deployment notes
-
-- **Models**: Stored in `/app/models` (Docker volume). For air-gapped, pre-download YOLO + VLM and set `VLM_LOCAL_MODEL_PATH`.
-- **GPU**: Use `onnxruntime-gpu` + NVIDIA Container Toolkit. CPU works fine with yolov8n (~15 FPS on modern laptop).
-- **Reverse proxy**: Nginx needs WebSocket upgrade support (see `docker-compose.prod.yml` example).
-- **Security**: Set `SECRET_KEY`, `ALLOWED_ORIGINS` to exact domains, `RATE_LIMIT_ENABLED=true`, `ENVIRONMENT=production`, Redis password + TLS.
-- **Scaling**: Multiple backend replicas behind LB. Redis for shared token blacklist. WebSocket sticky sessions required.
-
-## Performance (rough numbers, CPU, yolov8n)
-
-| Component | Latency |
-|-----------|---------|
-| YOLOv8 detection | 20–40 ms |
-| EasyOCR | 100–300 ms |
-| BLIP caption | 500–1500 ms |
-| **Total pipeline (parallel)** | **50–100 ms** |
-
-Thread pool = 4 workers. Tune with CPU cores. Reduce frame size / resolution for speed.
-
-## Accessibility
-
-Built to WCAG 2.1 AA:
-- Semantic HTML, ARIA live regions (polite for updates, assertive for emergencies)
-- Full keyboard navigation (Tab, Enter, Space, Escape)
-- High contrast mode (persisted)
-- Reduced motion support
-- Tested with NVDA, JAWS, VoiceOver
-- Touch targets ≥ 44×44px
-
-## Known limitations
-
-- VLM (BLIP/LLaVA) is slow on CPU — 0.5–1.5s per frame. Use smaller model or GPU.
-- EasyOCR struggles with curved text, low contrast, handwriting.
-- Distance estimation assumes monocular camera — approximate, not precise.
-- Emergency alerts are heuristic-based (bbox proximity + approach rate), not perfect.
-- No multi-camera / stereo depth yet.
-- iOS Safari requires HTTPS for camera + Web Speech API.
-
-## Roadmap
-
-- Multi-language TTS (Coqui)
-- Custom OCR vocabulary
-- Haptic feedback (mobile vibration API)
-- Object tracking across frames (DeepSORT)
-- Voice commands for hands-free control
-- On-device LLM for scene reasoning (llama.cpp)
-- Native mobile apps (React Native)
-
-## License
-
-MIT — see LICENSE file.
-
-## Acknowledgments
-
-- Ultralytics (YOLOv8)
-- Hugging Face (Transformers, model hub)
-- JaidedAI (EasyOCR)
-- Radix UI (accessible primitives)
-- ONNX Runtime (cross-platform inference)
-- Beta testers from the visually impaired community
+- Frontend: `http://localhost:3000`
+- Backend API & Swagger UI: `http://localhost:8000/docs`
+- Health check: `http://localhost:8000/health`
+- Prometheus metrics: `http://localhost:8000/metrics`
 
 ---
 
-**If this helps you or someone you know, contribute or share. Star the repo if it's useful.**
+## API & WebSocket Reference
+
+### REST Endpoints
+
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `GET` | `/health` | Full service health report (YOLO, OCR, VLM, TTS, Redis). |
+| `GET` | `/metrics` | Prometheus metrics endpoint for latency, FPS, and fallback telemetry. |
+| `POST` | `/api/detect` | Object detection on a base64 JPEG frame with distance & direction. |
+| `POST` | `/api/ocr` | EasyOCR text recognition with post-correction & bounding polygons. |
+| `POST` | `/api/describe` | Scene description using BLIP/LLaVA with template/static fallback. |
+| `POST` | `/api/speak` | Server-side `pyttsx3` speech synthesis queue. |
+| `WS` | `/ws/{client_id}` | Real-time streaming inference pipeline. |
+
+### WebSocket Message Format (`WS /ws/{client_id}`)
+
+**Client → Server**
+
+```json
+{
+  "frame": "<base64_jpeg>",
+  "timestamp": 1734880000.12,
+  "client_id": "client_abc123",
+  "force_describe": false
+}
+```
+
+**Server → Client**
+
+```json
+{
+  "detections": [
+    {
+      "bbox": [120.0, 90.0, 310.0, 420.0],
+      "label": "person",
+      "confidence": 0.91,
+      "distance": 2.1,
+      "direction": "center"
+    }
+  ],
+  "ocr_results": [
+    {
+      "text": "EXIT",
+      "confidence": 0.94,
+      "bbox": [[40, 30], [110, 30], [110, 62], [40, 62]]
+    }
+  ],
+  "scene_description": "A person standing in a hallway near an exit sign.",
+  "vlm_source": "blip",
+  "vlm_fallback": false,
+  "offline_mode": false,
+  "emergency_alerts": [],
+  "latency_ms": 48.2,
+  "fps": 14.8,
+  "frame_width": 640,
+  "frame_height": 480
+}
+```
+
+---
+
+## Configuration
+
+### Backend (`backend/.env`)
+
+| Variable | Required | Default | Notes |
+| :--- | :---: | :--- | :--- |
+| `SECRET_KEY` | Yes | — | Minimum 32-char random secret (`openssl rand -hex 32`). |
+| `ENVIRONMENT` | No | `development` | `development`, `staging`, or `production`. |
+| `MODEL_BASE_PATH` | No | `/app/models` | Directory containing `yolov8n.onnx` (auto-falls back to `backend/app/models`). |
+| `VLM_MODEL_NAME` | No | `Salesforce/blip-image-captioning-base` | HuggingFace model ID for captioning. |
+| `VLM_LOCAL_MODEL_PATH` | No | `""` | Optional local model folder for air-gapped/offline use. |
+| `REDIS_HOST` / `REDIS_PORT` | No | `localhost:6379` | Optional token blacklist & cache store. |
+| `ALLOWED_ORIGINS` | No | localhost dev | Comma-separated origins for CORS & WebSocket in production. |
+| `RATE_LIMIT_ENABLED` | No | `false` | Enables token-bucket HTTP rate limiting (`429`). |
+| `MAX_FRAME_SIZE_BYTES` | No | `512000` | Maximum decoded frame size (500 KB). |
+
+### Frontend (`frontend/.env.local`)
+
+| Variable | Required | Default | Notes |
+| :--- | :---: | :--- | :--- |
+| `NEXT_PUBLIC_BACKEND_URL` | Yes | `http://localhost:8000` | Base HTTP/WS URL for the FastAPI backend. |
+
+---
+
+## Testing & Verification
+
+```bash
+# Backend unit test suite (133 tests)
+cd backend
+pytest -q
+
+# Frontend type check, ESLint, and production build
+cd frontend
+npx tsc --noEmit
+npm run lint
+npm run build
+```
+
+---
+
+## Project Structure
+
+```text
+assistive-ai-platform/
+├── assets/
+│   ├── banner.svg                  # README hero banner
+│   └── logo.svg                    # Brand emblem
+├── backend/
+│   ├── app/
+│   │   ├── api/                    # websocket.py, inference.py, ocr.py, vlm.py, tts.py
+│   │   ├── core/                   # config.py, auth.py, geometry.py, rate_limit.py, metrics.py, validation.py
+│   │   ├── models/                 # onnx_model.py (YOLOv8n wrapper)
+│   │   ├── services/               # object_detection, ocr, vlm, tts, redis services
+│   │   └── main.py                 # FastAPI entry point, lifespan, CORS, health, metrics
+│   ├── tests/                      # 133 unit tests
+│   └── requirements.txt
+├── frontend/
+│   ├── pages/                      # index.tsx, app.tsx, docs.tsx, about.tsx, _app.tsx, _document.tsx
+│   ├── public/                     # favicon.svg, manifest.json
+│   └── src/
+│       ├── components/
+│       │   ├── app/                # AppShell, CameraView, SpatialRadar, DetectionList, OCRPanel, StatsBar
+│       │   ├── ui/                 # Badge, Button, Card, Separator, Slider, StatusIndicator, Switch, Tooltip
+│       │   └── BrandMark.tsx, SiteHeader.tsx, SiteFooter.tsx
+│       ├── lib/                    # types.ts, utils.ts
+│       └── styles/                 # globals.css (Daylight Wayfinding + High-Contrast tokens)
+├── PRODUCT.md                      # Product truth & accessibility requirements
+├── DESIGN.md                       # Daylight Wayfinding Signal design system spec
+└── docker-compose.yml
+```
+
+---
+
+## Known Limitations
+
+- Monocular distance estimation uses bounding-box height heuristics and is approximate, not lidar-accurate.
+- Vision-Language captioning (BLIP/LLaVA) is slower on CPU (`0.5–5 s` on initial forced pass); use a GPU or smaller model for faster cadence.
+- EasyOCR accuracy drops on curved, heavily stylized, or very low-contrast text.
+- Mobile browsers require **HTTPS** (e.g., ngrok or Cloudflare Tunnel) or `localhost` for live camera and Web Speech API access.
+
+## Roadmap
+
+- Multi-language offline TTS synthesis (Coqui)
+- Haptic proximity feedback via the mobile Vibration API
+- Persistent cross-frame object tracking (DeepSORT)
+- Hands-free voice command control
+- On-device quantized vision-language reasoning
+
+---
+
+## Author
+
+Built and maintained by **Shaswat Mishra** ([@shaswatmishra346-web](https://github.com/shaswatmishra346-web)).
+
+## License
+
+This project is open source under the **MIT License**.

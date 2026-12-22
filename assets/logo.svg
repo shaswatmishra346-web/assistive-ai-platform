@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none" role="img" aria-label="Assistive AI Platform Logo">
+  <rect width="128" height="128" rx="28" fill="#0E3A8A"/>
+  <path d="M0 100H128V100C128 115.464 115.464 128 100 128H28C12.536 128 0 115.464 0 100V100Z" fill="#FFD000"/>
+  <path d="M22 54C33 34 47.5 24 64 24C80.5 24 95 34 106 54C95 74 80.5 84 64 84C47.5 84 33 74 22 54Z" stroke="#FFFFFF" stroke-width="8" stroke-linejoin="round"/>
+  <circle cx="64" cy="54" r="15" fill="#FFD000"/>
+  <circle cx="64" cy="54" r="6.5" fill="#0E3A8A"/>
+</svg>
