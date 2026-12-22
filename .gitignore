@@ -108,3 +108,5 @@ frontend/.eslintrc.json.local
 *.swp
 *.swo
 *~
+# TypeScript build info
+*.tsbuildinfo
