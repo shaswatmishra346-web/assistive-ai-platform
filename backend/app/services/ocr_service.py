@@ -22,7 +22,7 @@ try:
     TRANSFORMERS_AVAILABLE = True
 except ImportError:
     TRANSFORMERS_AVAILABLE = False
-    torch = None
+    torch = None  # type: ignore[assignment]
 
 logger = logging.getLogger(__name__)
 
@@ -64,9 +64,9 @@ class LanguageModelPostProcessor:
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.max_length = max_length
         self.confidence_threshold = confidence_threshold
-        self._model = None
-        self._tokenizer = None
-        self._fill_mask = None
+        self._model: Any = None
+        self._tokenizer: Any = None
+        self._fill_mask: Any = None
         self._initialized = False
 
         if not TRANSFORMERS_AVAILABLE:
@@ -158,11 +158,10 @@ class LanguageModelPostProcessor:
 
     def correct_batch(self, texts: list[str], contexts: list[str] | None = None) -> list[tuple[str, float]]:
         """Correct multiple texts in batch."""
-        if contexts is None:
-            contexts = [None] * len(texts)
+        ctx_list: list[str | None] = list(contexts) if contexts is not None else [None] * len(texts)
 
         results = []
-        for text, context in zip(texts, contexts):
+        for text, context in zip(texts, ctx_list):
             corrected, conf = self.correct_text(text, context)
             results.append((corrected, conf))
         return results
@@ -188,8 +187,8 @@ class AdaptiveThresholdManager:
         self.current_threshold = base_threshold
 
         # Statistics for adaptation
-        self.recent_acceptances = []
-        self.recent_rejections = []
+        self.recent_acceptances: list[float] = []
+        self.recent_rejections: list[float] = []
         self.max_history = 100
 
     def get_threshold(self, image_stats: dict[str, float] | None = None) -> float:
@@ -322,10 +321,10 @@ class OCRService:
         self.enable_postprocessing = enable_postprocessing
         self.enable_lm_postprocessing = enable_lm_postprocessing
         self.adaptive_threshold = adaptive_threshold
-        self.reader = None
-        self.processing_times = []
+        self.reader: Any = None
+        self.processing_times: list[float] = []
         self.text_count = 0
-        self.last_results = []
+        self.last_results: list[dict[str, Any]] = []
 
         # Common OCR error corrections - only digit/letter confusions (regex patterns)
         # Compile digit patterns without IGNORECASE (digits don't have case)
@@ -342,7 +341,7 @@ class OCRService:
         }
 
         # Word corrections (case-insensitive) - EMPTY, all word corrections go through ocr_corrections_ci for case preservation
-        self.ocr_corrections_word = {}
+        self.ocr_corrections_word: dict[str, str] = {}
 
         # Case-insensitive word corrections (preserve original case pattern)
         self.ocr_corrections_ci = {
@@ -365,6 +364,7 @@ class OCRService:
                                          for pattern, replacement in self.ocr_corrections_word.items()]
 
         # Initialize adaptive threshold manager
+        self.threshold_manager: AdaptiveThresholdManager | None = None
         if adaptive_threshold:
             config = adaptive_threshold_config or {}
             self.threshold_manager = AdaptiveThresholdManager(
@@ -373,17 +373,14 @@ class OCRService:
                 max_threshold=config.get('max_threshold', 0.8),
                 adaptation_rate=config.get('adaptation_rate', 0.1)
             )
-        else:
-            self.threshold_manager = None
 
         # Initialize language model post-processor
+        self.lm_postprocessor: LanguageModelPostProcessor | None = None
         if enable_lm_postprocessing and TRANSFORMERS_AVAILABLE:
             self.lm_postprocessor = LanguageModelPostProcessor(
                 model_name=lm_model_name,
                 device="cuda" if gpu and torch.cuda.is_available() else "cpu"
             )
-        else:
-            self.lm_postprocessor = None
 
         # Initialize the EasyOCR reader
         self._initialize_reader()

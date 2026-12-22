@@ -30,9 +30,9 @@ class ObjectDetectionService:
         self.detector = get_object_detector(model_path)
         self.target_fps = target_fps
         self.max_latency_ms = max_latency_ms
-        self.frame_times = []
+        self.frame_times: list[float] = []
         self.detection_count = 0
-        self.last_detections = []
+        self.last_detections: list[dict] = []
 
         logger.info(f"ObjectDetectionService initialized with target FPS: {target_fps}, "
                    f"max latency: {max_latency_ms}ms")

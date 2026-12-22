@@ -134,7 +134,9 @@ class RedisService:
                 else:
                     logger.error(f"Redis operation failed after {self.max_retries + 1} attempts")
 
-        raise last_exception
+        if last_exception is not None:
+            raise last_exception
+        raise redis.ConnectionError("Redis operation failed")
 
     def _get_key(self, prefix: str, identifier: str) -> str:
         """Generate a full key with prefix"""

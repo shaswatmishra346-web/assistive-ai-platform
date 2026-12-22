@@ -90,6 +90,7 @@ class ONNXObjectDetector:
             and target_size = (target_width, target_height) - model input dimensions
         """
         # Get input shape from model
+        assert self.session is not None, "ONNX session not initialized"
         input_shape = self.session.get_inputs()[0].shape
         target_height, target_width = input_shape[2], input_shape[3]
 
@@ -153,8 +154,8 @@ class ONNXObjectDetector:
         # Filter by confidence threshold
         valid_detections = confidences >= self.confidence_threshold
         boxes = boxes[valid_detections]
-        class_ids = class_ids[valid_detections]
-        confidences = confidences[valid_detections]
+        class_ids = class_ids[valid_detections]  # type: ignore[index]
+        confidences = confidences[valid_detections]  # type: ignore[index]
 
         if len(boxes) == 0:
             return []
@@ -195,7 +196,7 @@ class ONNXObjectDetector:
         # Apply Non-Maximum Suppression
         indices = cv2.dnn.NMSBoxes(
             bboxes=np.column_stack([x1, y1, x2 - x1, y2 - y1]).tolist(),
-            scores=confidences.tolist(),
+            scores=np.asarray(confidences).tolist(),
             score_threshold=self.confidence_threshold,
             nms_threshold=self.iou_threshold
         )
@@ -211,8 +212,8 @@ class ONNXObjectDetector:
         detections = []
         for i in indices:
             x1_val, y1_val, x2_val, y2_val = int(x1[i]), int(y1[i]), int(x2[i]), int(y2[i])
-            class_id = int(class_ids[i])
-            confidence = float(confidences[i])
+            class_id = int(class_ids[i])  # type: ignore[index]
+            confidence = float(confidences[i])  # type: ignore[index]
 
             detections.append({
                 'bbox': [x1_val, y1_val, x2_val, y2_val],
@@ -315,6 +316,7 @@ class ONNXObjectDetector:
             original_shape = image.shape[:2]
 
             # Run inference
+            assert self.session is not None, "ONNX session not initialized"
             outputs = self.session.run(self.output_names, {self.input_name: input_batch})
 
             # Postprocess results

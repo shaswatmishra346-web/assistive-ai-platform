@@ -96,7 +96,7 @@ def get_current_user_id(
         )
 
     # Check if token is blacklisted
-    if token_manager.is_blacklisted(credentials.credentials):
+    if token_manager is not None and token_manager.is_blacklisted(credentials.credentials):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token has been revoked",
@@ -131,7 +131,7 @@ async def get_ws_user_id(
         )
 
     # Check if token is blacklisted
-    if token_manager.is_blacklisted(token):
+    if token_manager is not None and token_manager.is_blacklisted(token):
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Token has been revoked")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

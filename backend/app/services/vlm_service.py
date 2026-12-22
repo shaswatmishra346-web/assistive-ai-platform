@@ -180,8 +180,8 @@ class VLMService:
             logger.debug(f"Could not get local model path from config: {e}")
 
         self.max_new_tokens = self.config["max_new_tokens"]
-        self._model = None
-        self._processor = None
+        self._model: Any = None
+        self._processor: Any = None
         self._model_loaded = False
         self._last_load_failure: float | None = None
         self._load_retry_cooldown = 60.0  # Seconds before retrying a failed model load
@@ -190,11 +190,11 @@ class VLMService:
         self._load_in_4bit = load_in_4bit
 
         # Performance tracking
-        self.processing_times = []
+        self.processing_times: list[float] = []
         self.description_count = 0
         self.last_description = ""
-        self.generation_entropies = []
-        self.quality_scores = []
+        self.generation_entropies: list[float] = []
+        self.quality_scores: list[float] = []
         self.fallback_count = 0
         self.model_load_time = 0.0
 
@@ -392,7 +392,7 @@ class VLMService:
             detection_context = f"\nDetected objects: {', '.join(det_summary)}"
 
         # Build conversation format (LLaVA style)
-        if "llava" in self.config["model_name"].lower():
+        if "llava" in str(self.config["model_name"]).lower():
             return (
                 f"A chat between a curious user and an artificial intelligence assistant. "
                 f"The assistant gives helpful, detailed, and polite answers to the user's questions.\n\n"
@@ -591,7 +591,7 @@ class VLMService:
             return "No objects detected in scene"
 
         # Group by label and find closest
-        by_label = {}
+        by_label: dict[str, dict[str, Any]] = {}
         for det in detections:
             label = det.get("label", "object")
             distance = det.get("distance", 0)

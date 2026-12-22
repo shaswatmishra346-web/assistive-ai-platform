@@ -11,11 +11,11 @@ from datetime import UTC, datetime
 
 # Try to import python-json-logger, fallback to stdlib
 try:
-    from pythonjsonlogger import jsonlogger
+    from pythonjsonlogger import jsonlogger  # type: ignore[import-untyped]
     HAS_JSON_LOGGER = True
 except ImportError:
     HAS_JSON_LOGGER = False
-    jsonlogger = None
+    jsonlogger = None  # type: ignore[assignment]
 
 
 class StdlibJsonFormatter(logging.Formatter):
@@ -49,7 +49,7 @@ class StdlibJsonFormatter(logging.Formatter):
         return json.dumps(log_record, default=str)
 
 
-class CustomJsonFormatter(jsonlogger.JsonFormatter if HAS_JSON_LOGGER else StdlibJsonFormatter):
+class CustomJsonFormatter(jsonlogger.JsonFormatter if HAS_JSON_LOGGER else StdlibJsonFormatter):  # type: ignore[misc]
     """Custom JSON formatter with additional fields."""
 
     def add_fields(self, log_record: dict, record: logging.LogRecord, message_dict: dict) -> None:
@@ -103,6 +103,7 @@ def setup_structured_logging(
     handler = logging.StreamHandler(sys.stdout)
     handler.setLevel(log_level)
 
+    formatter: logging.Formatter
     if json_format:
         if HAS_JSON_LOGGER:
             formatter = CustomJsonFormatter(

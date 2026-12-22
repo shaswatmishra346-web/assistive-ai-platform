@@ -88,7 +88,7 @@ class RateLimiter:
         new_tokens = min(float(self.burst), float(tokens) + refill_amount)
         return now, new_tokens
 
-    async def check_rate_limit(self, identifier: str, cost: int = 1) -> tuple[bool, dict[str, int]]:
+    async def check_rate_limit(self, identifier: str, cost: int = 1) -> tuple[bool, dict[str, str]]:
         """
         Check if request is within rate limit.
 
@@ -106,7 +106,7 @@ class RateLimiter:
         else:
             return self._check_memory(key, cost, now)
 
-    async def _check_redis(self, key: str, cost: int, now: float) -> tuple[bool, dict[str, int]]:
+    async def _check_redis(self, key: str, cost: int, now: float) -> tuple[bool, dict[str, str]]:
         """Check rate limit using Redis."""
         try:
             pipe = self._redis_client.pipeline()
@@ -146,7 +146,7 @@ class RateLimiter:
             # Fallback to memory on Redis error
             return self._check_memory(key, cost, now)
 
-    def _check_memory(self, key: str, cost: int, now: float) -> tuple[bool, dict[str, int]]:
+    def _check_memory(self, key: str, cost: int, now: float) -> tuple[bool, dict[str, str]]:
         """Check rate limit using in-memory store."""
         last_refill, tokens = self._memory_store.get(key, (now, self.burst))
         last_refill, tokens = self._refill_tokens(last_refill, tokens)

@@ -115,7 +115,7 @@ class EmergencyState:
     """Track emergency alert state for debouncing."""
     last_alert_time: float = 0
     last_alert_key: str = ""  # e.g., "person_left_0.8"
-    last_distances: dict = None  # label -> distance for approach detection
+    last_distances: dict[str, float] | None = None  # label -> distance for approach detection
 
     def __post_init__(self):
         if self.last_distances is None:

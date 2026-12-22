@@ -36,7 +36,7 @@ class TTSService:
         self.rate = rate
         self.volume = volume
         self.engine = None
-        self.speech_queue = queue.PriorityQueue()
+        self.speech_queue: queue.PriorityQueue = queue.PriorityQueue()
         self.is_speaking = False
         self.current_utterance = None
         self.speech_thread = None
