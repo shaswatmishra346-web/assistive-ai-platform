@@ -188,9 +188,12 @@ class TokenManager:
 
     def stop_cleanup(self):
         """Stop the cleanup thread (for testing/shutdown)."""
-        self._stop_cleanup.set()
-        if self._cleanup_thread and self._cleanup_thread.is_alive():
-            self._cleanup_thread.join(timeout=2.0)
+        stop_event = getattr(self, "_stop_cleanup", None)
+        if stop_event is not None:
+            stop_event.set()
+        thread = getattr(self, "_cleanup_thread", None)
+        if thread and thread.is_alive():
+            thread.join(timeout=2.0)
 
     def __del__(self):
         """Ensure cleanup thread is stopped on garbage collection."""

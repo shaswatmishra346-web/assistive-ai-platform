@@ -88,14 +88,16 @@ class Settings(BaseSettings):
 
         # If configured path doesn't exist, try relative to project root
         # This handles local development when MODEL_BASE_PATH is set to Docker path
-        project_root = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
-        local_base = os.path.join(project_root, base.lstrip('/'))
+        # config.py lives at <repo_root>/backend/app/core/config.py (4 levels deep)
+        backend_dir = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
+        project_root = os.path.dirname(backend_dir)
+        local_base = os.path.join(project_root, base.lstrip('/\\'))
         candidate = os.path.normpath(os.path.join(local_base, self.yolo_model_path))
         if os.path.exists(candidate):
             return candidate
 
         # Last resort: check common local model locations
-        local_model_dir = os.path.join(project_root, "backend", "app", "models")
+        local_model_dir = os.path.join(backend_dir, "app", "models")
         candidate = os.path.normpath(os.path.join(local_model_dir, self.yolo_model_path))
         if os.path.exists(candidate):
             return candidate

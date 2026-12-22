@@ -1,118 +1,214 @@
 'use client'
 
-import { Badge } from '@/components/ui/Badge'
-import { StatusIndicator } from '@/components/ui/StatusIndicator'
-import { Separator } from '@/components/ui/Separator'
+import Link from 'next/link'
+import { Contrast, Keyboard, Pause, Play, Volume2, VolumeX } from 'lucide-react'
+import { BrandMark } from '@/components/BrandMark'
 import { cn } from '@/lib/utils'
 
 export interface StatsBarProps {
   isConnected: boolean
+  isPaused?: boolean
+  offlineMode?: boolean
   fps: number
   latency: number
   detectionCount: number
   ocrCount: number
+  isMuted?: boolean
+  highContrast?: boolean
   error?: string
+  onTogglePause?: () => void
+  onToggleMute?: () => void
+  onToggleHighContrast?: () => void
+  onOpenShortcuts?: () => void
   className?: string
 }
 
 export function StatsBar({
   isConnected,
+  isPaused = false,
+  offlineMode = false,
   fps,
   latency,
   detectionCount,
   ocrCount,
+  isMuted = false,
+  highContrast = false,
   error,
+  onTogglePause,
+  onToggleMute,
+  onToggleHighContrast,
+  onOpenShortcuts,
   className,
 }: StatsBarProps) {
-  const getFPSColor = (fps: number) => {
-    if (fps >= 20) return 'success'
-    if (fps >= 10) return 'warning'
-    return 'danger'
-  }
+  const statusLabel = !isConnected
+    ? 'Disconnected'
+    : offlineMode
+      ? 'Degraded'
+      : isPaused
+        ? 'Paused'
+        : 'Live'
 
-  const getLatencyColor = (latency: number) => {
-    if (latency <= 100) return 'success'
-    if (latency <= 250) return 'warning'
-    return 'danger'
-  }
+  const statusTone = !isConnected
+    ? 'bg-status-danger text-white'
+    : offlineMode
+      ? 'bg-signal text-signal-ink'
+      : isPaused
+        ? 'bg-white/20 text-white'
+        : 'bg-[#16A34A] text-white'
 
   return (
-    <div
-      className={cn(
-        'flex flex-wrap items-center gap-3 px-4 py-3 bg-bg-secondary/80 backdrop-blur-xl border-b border-border-on-dark',
-        className
-      )}
-      role="status"
-      aria-live="polite"
-      aria-label="Connection and performance stats"
-    >
-      <StatusIndicator
-        status={isConnected ? 'online' : 'offline'}
-        size="md"
-        label={isConnected ? 'Connected' : 'Disconnected'}
-      />
+    <header className={cn('sticky top-0 z-30', className)}>
+      <div className="cobalt-band">
+        <div className="flex min-h-[60px] flex-wrap items-center justify-between gap-3 px-4 py-2 lg:px-5">
+          {/* Left: Brand & Status */}
+          <div className="flex items-center gap-3">
+            <Link
+              href="/"
+              className="flex items-center gap-2.5 rounded-lg pr-1 text-cobalt-ink transition hover:opacity-90"
+              aria-label="Back to Assistive AI home"
+            >
+              <BrandMark size={30} />
+              <span className="hidden font-display text-base font-extrabold tracking-tight sm:inline">
+                Assistive AI
+              </span>
+            </Link>
 
-      <Separator orientation="vertical" className="h-6" />
+            <span className="h-5 w-px bg-white/25" aria-hidden="true" />
 
-      <div className="flex items-center gap-1.5">
-        <Badge variant={getFPSColor(fps) as any} size="sm" className="gap-1">
-          <svg className="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-          </svg>
-          <span className="font-mono tabular-nums text-xs">{fps.toFixed(1)}</span>
-          <span className="text-text-secondary text-xs">FPS</span>
-        </Badge>
-      </div>
+            <span
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-bold',
+                statusTone
+              )}
+              role="status"
+              aria-live="polite"
+            >
+              <span
+                className={cn(
+                  'h-2 w-2 rounded-full bg-current',
+                  isConnected && !isPaused && !offlineMode && 'animate-signal-pulse'
+                )}
+                aria-hidden="true"
+              />
+              {statusLabel}
+            </span>
 
-      <Separator orientation="vertical" className="h-6" />
-
-      <div className="flex items-center gap-1.5">
-        <Badge
-          variant={getLatencyColor(latency) as any}
-          size="sm"
-          className="gap-1"
-        >
-          <svg className="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 10V3L4 14h7v7l9-11h-7z" />
-          </svg>
-          <span className="font-mono tabular-nums text-xs">{Math.round(latency)}</span>
-          <span className="text-text-secondary text-xs">ms</span>
-        </Badge>
-      </div>
-
-      <Separator orientation="vertical" className="h-6" />
-
-      <div className="flex items-center gap-1.5">
-        <Badge variant="primary" size="sm" className="gap-1">
-          <span className="text-text-secondary" aria-hidden="true">👁️</span>
-          <span className="font-mono tabular-nums text-xs">{detectionCount}</span>
-          <span className="text-text-secondary text-xs">objects</span>
-        </Badge>
-      </div>
-
-      <Separator orientation="vertical" className="h-6" />
-
-      <div className="flex items-center gap-1.5">
-        <Badge variant="neutral" size="sm" className="gap-1">
-          <span className="text-text-secondary" aria-hidden="true">📝</span>
-          <span className="font-mono tabular-nums text-xs">{ocrCount}</span>
-          <span className="text-text-secondary text-xs">text</span>
-        </Badge>
-      </div>
-
-      {error && (
-        <>
-          <Separator orientation="vertical" className="h-6" />
-          <div className="flex-1 min-w-[200px]">
-            <Badge variant="danger" size="sm" className="w-full justify-center gap-1">
-              <svg className="h-3 w-3 flex-shrink-0" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true">
-                <path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7 4a1 1 0 11-2 0 1 1 0 012 0zm-1-9a1 1 0 00-1 1v4a1 1 0 102 0V6a1 1 0 00-1-1z" clipRule="evenodd" />
-              </svg>
-              <span className="text-xs truncate max-w-xs">{error}</span>
-            </Badge>
+            {error && (
+              <span
+                className="hidden max-w-[260px] truncate rounded-md bg-white/15 px-2.5 py-1 text-xs font-medium text-cobalt-ink xl:inline-block"
+                role="status"
+                title={error}
+              >
+                {error}
+              </span>
+            )}
           </div>
-        </>
-      )}
-    </div>
+
+          {/* Center: Telemetry Strip */}
+          <div
+            className="hidden items-center gap-4 rounded-lg bg-black/20 px-4 py-1.5 font-mono text-xs text-cobalt-ink md:flex"
+            aria-label="Performance metrics"
+          >
+            <div className="flex items-baseline gap-1">
+              <span className="font-semibold tabular-nums">{fps.toFixed(1)}</span>
+              <span className="text-[10px] opacity-80">FPS</span>
+            </div>
+            <span className="h-3.5 w-px bg-white/25" aria-hidden="true" />
+            <div className="flex items-baseline gap-1">
+              <span className="font-semibold tabular-nums">{Math.round(latency)}</span>
+              <span className="text-[10px] opacity-80">ms</span>
+            </div>
+            <span className="h-3.5 w-px bg-white/25" aria-hidden="true" />
+            <div className="flex items-baseline gap-1">
+              <span className="font-semibold tabular-nums">{detectionCount}</span>
+              <span className="text-[10px] opacity-80">OBJ</span>
+            </div>
+            <span className="h-3.5 w-px bg-white/25" aria-hidden="true" />
+            <div className="flex items-baseline gap-1">
+              <span className="font-semibold tabular-nums">{ocrCount}</span>
+              <span className="text-[10px] opacity-80">TXT</span>
+            </div>
+          </div>
+
+          {/* Right: Controls */}
+          <div className="flex items-center gap-1.5">
+            {onTogglePause && (
+              <button
+                type="button"
+                onClick={onTogglePause}
+                className={cn(
+                  'inline-flex h-10 items-center gap-1.5 rounded-lg border px-3 text-xs font-bold transition',
+                  isPaused
+                    ? 'border-[#111316] bg-signal text-signal-ink'
+                    : 'border-white/30 bg-white/10 text-cobalt-ink hover:bg-white/20'
+                )}
+                aria-label={isPaused ? 'Resume live analysis' : 'Pause live analysis'}
+                title={isPaused ? 'Resume (Space)' : 'Pause (Space)'}
+              >
+                {isPaused ? (
+                  <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span className="hidden sm:inline">{isPaused ? 'Resume' : 'Pause'}</span>
+              </button>
+            )}
+
+            {onToggleMute && (
+              <button
+                type="button"
+                onClick={onToggleMute}
+                className={cn(
+                  'inline-flex h-10 w-10 items-center justify-center rounded-lg border transition',
+                  isMuted
+                    ? 'border-white bg-status-danger text-white'
+                    : 'border-white/30 bg-white/10 text-cobalt-ink hover:bg-white/20'
+                )}
+                aria-label={isMuted ? 'Unmute speech output' : 'Mute speech output'}
+                aria-pressed={isMuted}
+                title={isMuted ? 'Unmute (M)' : 'Mute (M)'}
+              >
+                {isMuted ? (
+                  <VolumeX className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <Volume2 className="h-4 w-4" aria-hidden="true" />
+                )}
+              </button>
+            )}
+
+            {onToggleHighContrast && (
+              <button
+                type="button"
+                onClick={onToggleHighContrast}
+                className={cn(
+                  'inline-flex h-10 w-10 items-center justify-center rounded-lg border transition',
+                  highContrast
+                    ? 'border-[#111316] bg-signal text-signal-ink'
+                    : 'border-white/30 bg-white/10 text-cobalt-ink hover:bg-white/20'
+                )}
+                aria-label={highContrast ? 'Disable high contrast mode' : 'Enable high contrast mode'}
+                aria-pressed={highContrast}
+                title="High Contrast (H)"
+              >
+                <Contrast className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
+
+            {onOpenShortcuts && (
+              <button
+                type="button"
+                onClick={onOpenShortcuts}
+                className="hidden h-10 w-10 items-center justify-center rounded-lg border border-white/30 bg-white/10 text-cobalt-ink transition hover:bg-white/20 sm:inline-flex"
+                aria-label="Open keyboard shortcuts"
+                title="Keyboard shortcuts (?)"
+              >
+                <Keyboard className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+      <div className="signal-strip" aria-hidden="true" />
+    </header>
   )
 }

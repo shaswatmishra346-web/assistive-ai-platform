@@ -32,7 +32,7 @@ def validate_frame_size_base64(frame_b64: str, max_size: int | None = None) -> N
     Raises:
         HTTPException: If frame size exceeds maximum allowed
     """
-    max_allowed = max_size or MAX_FRAME_SIZE_BASE64
+    max_allowed = int(max_size * BASE64_OVERHEAD_RATIO) if max_size is not None else MAX_FRAME_SIZE_BASE64
 
     if not frame_b64:
         raise HTTPException(

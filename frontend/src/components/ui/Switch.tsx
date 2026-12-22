@@ -10,30 +10,43 @@ const Switch = React.forwardRef<
     label?: string
     description?: string
   }
->(({ className, label, description, ...props }, ref) => {
-  return (
-    <label className={cn('flex items-center gap-3 cursor-pointer', className)}>
-      <SwitchPrimitive.Root
-        ref={ref}
-        className={cn(
-          'switch',
-          'data-[state=checked]:switch-on',
-          'data-[state=unchecked]:switch-off',
-          'data-[disabled]:switch-disabled'
-        )}
-        {...props}
-      >
-        <SwitchPrimitive.Thumb className="switch-thumb" />
-      </SwitchPrimitive.Root>
-      {(label || description) && (
-        <div className="pt-0.5">
-          {label && <span className="text-sm font-medium text-text-primary">{label}</span>}
-          {description && (
-            <p className="mt-0.5 text-xs text-text-secondary">{description}</p>
-          )}
-        </div>
+>(({ className, label, description, id, ...props }, ref) => {
+  const generatedId = React.useId()
+  const switchId = id || generatedId
+
+  const control = (
+    <SwitchPrimitive.Root
+      ref={ref}
+      id={switchId}
+      className={cn(
+        'peer inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border-2 transition-colors',
+        'data-[state=checked]:bg-cobalt data-[state=checked]:border-cobalt',
+        'data-[state=unchecked]:bg-bg-secondary data-[state=unchecked]:border-border-default',
+        'disabled:cursor-not-allowed disabled:opacity-45',
+        className
       )}
-    </label>
+      {...props}
+    >
+      <SwitchPrimitive.Thumb
+        className={cn(
+          'pointer-events-none block h-5 w-5 rounded-full transition-transform shadow-sm',
+          'data-[state=checked]:translate-x-[22px] data-[state=checked]:bg-signal',
+          'data-[state=unchecked]:translate-x-[2px] data-[state=unchecked]:bg-text-secondary'
+        )}
+      />
+    </SwitchPrimitive.Root>
+  )
+
+  if (!label && !description) return control
+
+  return (
+    <div className="flex items-center gap-3">
+      {control}
+      <label htmlFor={switchId} className="cursor-pointer select-none">
+        {label && <span className="block text-sm font-bold text-text-primary">{label}</span>}
+        {description && <span className="block text-xs text-text-secondary">{description}</span>}
+      </label>
+    </div>
   )
 })
 Switch.displayName = SwitchPrimitive.Root.displayName

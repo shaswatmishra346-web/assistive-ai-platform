@@ -13,20 +13,20 @@ const TooltipContent = React.forwardRef<
   React.ComponentPropsWithoutRef<typeof TooltipPrimitive.Content> & {
     variant?: 'default' | 'rich'
   }
->(({ className, variant = 'default', sideOffset = 8, ...props }, ref) => (
+>(({ className, variant = 'default', sideOffset = 6, children, ...props }, ref) => (
   <TooltipPrimitive.Portal>
     <TooltipPrimitive.Content
       ref={ref}
       sideOffset={sideOffset}
       className={cn(
-        'z-[1300]',
-        'tooltip',
-        variant === 'rich' && 'max-w-[280px]',
+        'z-50 rounded-md border border-border-strong bg-text-primary px-2.5 py-1.5 text-xs font-medium text-bg-card shadow-2',
+        variant === 'rich' && 'max-w-[260px]',
         className
       )}
       {...props}
     >
-      <TooltipPrimitive.Arrow className="tooltip-arrow fill-surface-base" />
+      {children}
+      <TooltipPrimitive.Arrow className="fill-text-primary" />
     </TooltipPrimitive.Content>
   </TooltipPrimitive.Portal>
 ))

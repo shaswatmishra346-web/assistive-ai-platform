@@ -12,10 +12,10 @@ export interface StatusIndicatorProps extends React.HTMLAttributes<HTMLSpanEleme
 
 const StatusIndicator = React.forwardRef<HTMLSpanElement, StatusIndicatorProps>(
   ({ className, status, size = 'md', label, showPulse = true, children, ...props }, ref) => {
-    const sizeClasses = {
-      sm: 'status-dot',
-      md: 'status-dot-md',
-      lg: 'status-dot-lg',
+    const dotSizes = {
+      sm: 'h-2.5 w-2.5',
+      md: 'h-3 w-3',
+      lg: 'h-3.5 w-3.5',
     }
 
     const labelSizes = {
@@ -24,43 +24,41 @@ const StatusIndicator = React.forwardRef<HTMLSpanElement, StatusIndicatorProps>(
       lg: 'text-sm',
     }
 
-    const statusClasses = {
-      online: 'status-online',
-      offline: 'status-offline',
-      connecting: 'status-connecting',
-      warning: 'status-warning',
-      emergency: 'status-emergency',
+    const colorClasses = {
+      online: 'bg-status-success',
+      offline: 'bg-text-muted',
+      connecting: 'bg-status-warning',
+      warning: 'bg-status-warning',
+      emergency: 'bg-status-danger',
+    }
+
+    const textColors = {
+      online: 'text-status-success',
+      offline: 'text-text-secondary',
+      connecting: 'text-status-warning',
+      warning: 'text-status-warning',
+      emergency: 'text-status-danger',
     }
 
     return (
       <span
         ref={ref}
-        className={cn('inline-flex items-center gap-2', className)}
+        className={cn('inline-flex items-center gap-2 whitespace-nowrap', className)}
         {...props}
       >
-        <span
-          className={cn(
-            'relative flex-shrink-0 rounded-full',
-            sizeClasses[size],
-            statusClasses[status]
-          )}
-          aria-hidden="true"
-        >
+        <span className={cn('relative flex shrink-0', dotSizes[size])} aria-hidden="true">
           {showPulse && status !== 'offline' && (
             <span
               className={cn(
-                'absolute inset-0 rounded-full opacity-30 animate-ping',
-                status === 'online' && 'bg-status-success',
-                status === 'connecting' && 'bg-status-warning',
-                status === 'warning' && 'bg-status-warning',
-                status === 'emergency' && 'bg-status-danger'
+                'absolute inline-flex h-full w-full animate-ping rounded-full opacity-45',
+                colorClasses[status]
               )}
-              aria-hidden="true"
             />
           )}
+          <span className={cn('relative inline-flex h-full w-full rounded-full', colorClasses[status])} />
         </span>
         {(label || children) && (
-          <span className={cn('font-medium', labelSizes[size])}>
+          <span className={cn('font-bold', labelSizes[size], textColors[status])}>
             {label || children}
           </span>
         )}

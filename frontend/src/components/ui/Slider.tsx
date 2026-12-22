@@ -4,8 +4,7 @@ import * as React from 'react'
 import * as SliderPrimitive from '@radix-ui/react-slider'
 import { cn } from '@/lib/utils'
 
-interface SliderProps
-  extends React.ComponentPropsWithoutRef<typeof SliderPrimitive.Root> {
+interface SliderProps extends React.ComponentPropsWithoutRef<typeof SliderPrimitive.Root> {
   label?: string
   valueLabel?: string
   showValue?: boolean
@@ -18,40 +17,33 @@ const Slider = React.forwardRef<
   return (
     <div className={cn('w-full', className)}>
       {label && (
-        <div className="flex items-center justify-between mb-2">
-          <span className="label mb-0">{label}</span>
+        <div className="mb-2 flex items-center justify-between">
+          <span className="text-xs font-bold text-text-primary">{label}</span>
           {showValue && valueLabel && (
-            <span className="text-sm font-mono text-surface-muted">{valueLabel}</span>
+            <span className="font-mono text-xs font-semibold tabular-nums text-cobalt">
+              {valueLabel}
+            </span>
           )}
         </div>
       )}
       <SliderPrimitive.Root
         ref={ref}
         className={cn(
-          'relative flex h-4 w-full grow select-none items-center',
-          'disabled:opacity-40 disabled:cursor-not-allowed'
+          'relative flex h-6 w-full touch-none select-none items-center',
+          'disabled:cursor-not-allowed disabled:opacity-45'
         )}
         max={max}
         min={min}
         step={step}
         {...props}
       >
-        <SliderPrimitive.Track className="relative h-1.5 grow rounded-full bg-border-on-dark">
-          <SliderPrimitive.Range
-            className={cn(
-              'absolute h-full rounded-full bg-surface-muted',
-              'transition-all duration-instant ease-standard'
-            )}
-          />
+        <SliderPrimitive.Track className="relative h-2 w-full grow overflow-hidden rounded-full border border-border-default bg-bg-secondary">
+          <SliderPrimitive.Range className="absolute h-full bg-cobalt" />
         </SliderPrimitive.Track>
         <SliderPrimitive.Thumb
           className={cn(
-            'block h-5 w-5 rounded-full bg-surface-strong border-2 border-surface-muted',
-            'transition-all duration-instant ease-standard',
-            'focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-focus-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-base',
-            'hover:scale-110 hover:border-surface-muted',
-            'active:scale-125',
-            'disabled:cursor-not-allowed disabled:hover:scale-100'
+            'block h-5 w-5 rounded-full border-2 border-cobalt bg-signal shadow transition-transform',
+            'hover:scale-110 disabled:pointer-events-none'
           )}
         />
       </SliderPrimitive.Root>

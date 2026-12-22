@@ -14,7 +14,7 @@ const Separator = React.forwardRef<
     subtle: 'bg-border-subtle',
     default: 'bg-border-default',
     strong: 'bg-border-strong',
-    dashed: 'bg-border-subtle border-t-[1px] border-dashed',
+    dashed: 'border-t border-dashed border-border-default bg-transparent',
   }
 
   return (
@@ -24,7 +24,7 @@ const Separator = React.forwardRef<
       orientation={orientation}
       className={cn(
         'shrink-0',
-        orientation === 'horizontal' ? 'w-full h-[1px]' : 'h-full w-[1px]',
+        orientation === 'horizontal' ? 'h-px w-full' : 'h-full w-px',
         variantClasses[variant],
         className
       )}

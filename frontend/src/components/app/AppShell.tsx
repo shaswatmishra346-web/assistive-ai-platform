@@ -1,311 +1,507 @@
 'use client'
 
 import * as React from 'react'
+import {
+  AlertTriangle,
+  Eye,
+  EyeOff,
+  FileText,
+  Layers,
+  ScanEye,
+  SlidersHorizontal,
+  Sparkles,
+  Square,
+  WifiOff,
+  X,
+} from 'lucide-react'
 import { CameraView, type CameraViewRef } from './CameraView'
 import { DetectionList } from './DetectionList'
 import { SceneDescriptionPanel } from './SceneDescriptionPanel'
 import { OCRPanel } from './OCRPanel'
+import { SpatialRadar } from './SpatialRadar'
 import { StatsBar } from './StatsBar'
 import { Button } from '@/components/ui/Button'
-import { Badge } from '@/components/ui/Badge'
 import { Switch } from '@/components/ui/Switch'
-import { Separator } from '@/components/ui/Separator'
-import { StatusIndicator } from '@/components/ui/StatusIndicator'
+import { Slider } from '@/components/ui/Slider'
 import { cn } from '@/lib/utils'
+import type { Detection, EmergencyAlert, OCRResult } from '@/lib/types'
 
 export interface AppShellProps {
   isConnected: boolean
-  detections: Array<{
-    bbox: [number, number, number, number]
-    label: string
-    confidence: number
-    distance: number
-    direction: 'left' | 'center' | 'right'
-  }>
-  ocrResults: Array<{
-    text: string
-    confidence: number
-    bbox?: [number, number, number, number]
-  }>
+  isPaused: boolean
+  detections: Detection[]
+  ocrResults: OCRResult[]
   sceneDescription: string
   isLoading: boolean
+  isSpeaking: boolean
+  isMuted: boolean
   fps: number
   latency: number
+  frameWidth: number
+  frameHeight: number
   error?: string
-// eslint-disable-next-line no-unused-vars
+  // eslint-disable-next-line no-unused-vars
   onSpeak: (_text: string) => void
+  onStopSpeaking: () => void
   onDescribeScene: () => void
   onAnnounceObjects: () => void
   onReadText: () => void
+  onTogglePause: () => void
+  onToggleMute: () => void
   onToggleAutoDescribe: () => void
   onToggleHighContrast: () => void
+  // eslint-disable-next-line no-unused-vars
+  onSpeechRateChange: (_rate: number) => void
+  // eslint-disable-next-line no-unused-vars
+  onSpeechVolumeChange: (_volume: number) => void
+  // eslint-disable-next-line no-unused-vars
+  onAnalyzeImage: (_base64: string, _previewUrl: string) => void
   autoDescribe: boolean
   highContrast: boolean
+  speechRate: number
+  speechVolume: number
   offlineMode: boolean
   vlmSource: string
   vlmFallback: boolean
-  emergencyAlerts: Array<{
-    type: 'proximity' | 'approaching'
-    label: string
-    distance: number
-    direction: string
-    message: string
-    approach_rate?: number
-  }>
+  emergencyAlerts: EmergencyAlert[]
+  onDismissAlerts: () => void
   cameraRef: React.RefObject<CameraViewRef>
 }
 
+type ConsoleTab = 'all' | 'objects' | 'text'
+
+const SHORTCUTS = [
+  { key: 'D', desc: 'Generate & describe current scene' },
+  { key: 'O', desc: 'Announce detected objects & distances' },
+  { key: 'R', desc: 'Read all recognized OCR text' },
+  { key: 'Space', desc: 'Pause / resume live camera stream' },
+  { key: 'M', desc: 'Mute / unmute speech output' },
+  { key: 'H', desc: 'Toggle AAA high-contrast mode' },
+  { key: 'Esc', desc: 'Stop speaking or close dialog' },
+]
+
 export function AppShell({
   isConnected,
+  isPaused,
   detections,
   ocrResults,
   sceneDescription,
   isLoading,
+  isSpeaking,
+  isMuted,
   fps,
   latency,
+  frameWidth,
+  frameHeight,
   error,
   onSpeak,
+  onStopSpeaking,
   onDescribeScene,
   onAnnounceObjects,
   onReadText,
+  onTogglePause,
+  onToggleMute,
   onToggleAutoDescribe,
   onToggleHighContrast,
+  onSpeechRateChange,
+  onSpeechVolumeChange,
+  onAnalyzeImage,
   autoDescribe,
   highContrast,
+  speechRate,
+  speechVolume,
   offlineMode,
   vlmSource,
   vlmFallback,
   emergencyAlerts,
+  onDismissAlerts,
   cameraRef,
 }: AppShellProps) {
-  // Combine backend emergency alerts with local detection-based emergencies
-  const emergencyDetections = detections.filter((d) => d.distance < 1.5)
+  const [activeTab, setActiveTab] = React.useState<ConsoleTab>('all')
+  const [showOverlay, setShowOverlay] = React.useState(true)
+  const [showSpeechSettings, setShowSpeechSettings] = React.useState(false)
+  const [showShortcuts, setShowShortcuts] = React.useState(false)
+
+  React.useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
+      if (e.key === '?') {
+        e.preventDefault()
+        setShowShortcuts((v) => !v)
+      } else if (e.key === 'Escape' && showShortcuts) {
+        setShowShortcuts(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [showShortcuts])
+
+  const closeObjects = detections.filter((d) => d.distance < 1.5)
+  const activeBannerText =
+    emergencyAlerts.length > 0
+      ? emergencyAlerts.map((a) => a.message).join(' · ')
+      : closeObjects.length > 0
+        ? `Close obstacle: ${closeObjects
+            .slice(0, 2)
+            .map((d) => `${d.label} at ${d.distance.toFixed(1)}m ${d.direction}`)
+            .join(', ')}`
+        : null
 
   return (
-    <div className={cn('min-h-screen bg-bg-primary flex flex-col', highContrast && 'high-contrast')}>
-      {/* Emergency Banner - Backend alerts take priority */}
-      {emergencyAlerts.length > 0 && (
-        <div
-          className="fixed top-0 left-0 right-0 z-50 bg-status-danger px-4 py-2 text-center animate-pulse-subtle"
-          role="alert"
-          aria-live="assertive"
-        >
-          <div className="max-w-4xl mx-auto flex items-center justify-center gap-2">
-            <svg className="h-5 w-5 flex-shrink-0" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true">
-              <path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7 4a1 1 0 11-2 0 1 1 0 012 0zm-1-9a1 1 0 00-1 1v4a1 1 0 102 0V6a1 1 0 00-1-1z" clipRule="evenodd" />
-            </svg>
-            <span className="text-sm font-medium text-surface-strong">
-              {emergencyAlerts.map((a) => a.message).join('; ')}
-            </span>
-          </div>
-        </div>
+    <div
+      className={cn(
+        'flex min-h-screen flex-col bg-bg-primary text-text-primary lg:h-screen lg:overflow-hidden',
+        highContrast && 'high-contrast'
       )}
-      {/* Local Emergency Banner (fallback when no backend alerts) */}
-      {emergencyAlerts.length === 0 && emergencyDetections.length > 0 && (
-        <div
-          className="fixed top-0 left-0 right-0 z-50 bg-status-danger px-4 py-2 text-center animate-pulse-subtle"
-          role="alert"
-          aria-live="assertive"
-        >
-          <div className="max-w-4xl mx-auto flex items-center justify-center gap-2">
-            <svg className="h-5 w-5 flex-shrink-0" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true">
-              <path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7 4a1 1 0 11-2 0 1 1 0 012 0zm-1-9a1 1 0 00-1 1v4a1 1 0 102 0V6a1 1 0 00-1-1z" clipRule="evenodd" />
-            </svg>
-            <span className="text-sm font-medium text-surface-strong">
-              {emergencyDetections.map((d) => `${d.label} at ${d.distance.toFixed(1)}m ${d.direction}`).join(', ')}
-            </span>
-          </div>
-        </div>
-      )}
+    >
+      <a href="#console-panel" className="skip-link">
+        Skip to analysis console
+      </a>
 
-      {/* Stats Bar */}
       <StatsBar
         isConnected={isConnected}
+        isPaused={isPaused}
+        offlineMode={offlineMode}
         fps={fps}
         latency={latency}
         detectionCount={detections.length}
         ocrCount={ocrResults.length}
-        error={error}
+        isMuted={isMuted}
+        highContrast={highContrast}
+        error={offlineMode ? undefined : error}
+        onTogglePause={onTogglePause}
+        onToggleMute={onToggleMute}
+        onToggleHighContrast={onToggleHighContrast}
+        onOpenShortcuts={() => setShowShortcuts(true)}
       />
 
-      {/* Main Content */}
-      <main className="flex-1 flex flex-col overflow-hidden">
-        {/* Camera View - Full width on mobile, left side on desktop */}
-        <div className="relative flex-1 w-full lg:w-1/2 min-h-0">
+      {/* Emergency Hazard Banner */}
+      {activeBannerText && (
+        <div
+          className="flex items-center justify-between gap-3 border-b-2 border-[#111316] bg-status-danger px-4 py-2.5 text-sm font-bold text-white"
+          role="alert"
+          aria-live="assertive"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-signal" aria-hidden="true" />
+            <span className="truncate">{activeBannerText}</span>
+          </div>
+          {emergencyAlerts.length > 0 && (
+            <button
+              type="button"
+              onClick={onDismissAlerts}
+              className="rounded p-1 hover:bg-white/20"
+              aria-label="Dismiss emergency alert"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Offline / Degraded Banner */}
+      {offlineMode && !activeBannerText && (
+        <div
+          className="flex items-center gap-2 border-b-2 border-border-strong bg-status-warning-bg px-4 py-2 text-xs font-bold text-status-warning"
+          role="status"
+        >
+          <WifiOff className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>
+            {error || 'Backend disconnected — start FastAPI on port 8000, or upload a photo.'}
+          </span>
+        </div>
+      )}
+
+      {/* Split Operate Workspace */}
+      <main className="flex flex-1 flex-col gap-4 p-4 lg:min-h-0 lg:flex-row lg:overflow-hidden lg:p-5">
+        {/* LEFT: Camera Viewport */}
+        <section
+          className="flex flex-col gap-2.5 lg:w-[57%] lg:min-h-0"
+          aria-label="Camera workspace"
+        >
           <CameraView
             ref={cameraRef}
-            className="w-full h-full min-h-full"
+            detections={detections}
+            ocrResults={ocrResults}
+            frameWidth={frameWidth}
+            frameHeight={frameHeight}
+            showOverlay={showOverlay}
+            isPaused={isPaused}
+            onAnalyzeImage={onAnalyzeImage}
+            className="min-h-[300px] flex-1 sm:min-h-[380px] lg:min-h-0"
           />
 
-          {/* Camera Overlay Controls */}
-          <div className="absolute inset-0 pointer-events-none flex items-end justify-between p-4 lg:p-6">
-            {/* Left: Connection Status */}
-            <div className="pointer-events-auto flex flex-col gap-2">
-              <div className="flex items-center gap-2 flex-wrap">
-                <StatusIndicator
-                  status={isConnected ? (offlineMode ? 'warning' : 'online') : 'offline'}
-                  size="sm"
-                  label={offlineMode ? 'Offline Mode' : isConnected ? 'Live' : 'Offline'}
-                  className="bg-surface-base/60 backdrop-blur-sm px-2 py-1 rounded-full"
-                />
-                {isLoading && (
-                  <Badge variant="primary" size="sm" dot className="bg-surface-base/60 backdrop-blur-sm">
-                    Processing
-                  </Badge>
-                )}
-                {/* VLM Source Indicator */}
-                {vlmSource !== 'unknown' && (
-                  <Badge
-                    variant={vlmFallback ? 'warning' : 'primary'}
-                    size="sm"
-                    className="bg-surface-base/60 backdrop-blur-sm"
-                  >
-                    {vlmSource === 'blip' ? 'AI' : vlmSource === 'template' ? 'Template' : 'Static'}
-                    {vlmFallback && ' (fallback)'}
-                  </Badge>
-                )}
-              </div>
-              {/* Offline Mode Banner */}
-              {offlineMode && (
-                <div className="flex items-center gap-2 text-xs text-status-warning bg-status-warning/20 px-2 py-1 rounded-full">
-                  <svg className="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M18.364 5.636l-3.536 3.536m0 5.656l3.536 3.536M9.172 9.172L5.636 5.636m3.536 9.192l-3.536 3.536M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-5 0a4 4 0 11-8 0 4 4 0 018 0z" />
-                  </svg>
-                  <span>Safety features active locally</span>
-                </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+            <span className="font-mono text-xs font-semibold text-text-secondary">
+              {frameWidth > 0 && frameHeight > 0 ? `${frameWidth}×${frameHeight}` : 'STANDBY'} ·
+              Live Overlay
+            </span>
+
+            <button
+              type="button"
+              onClick={() => setShowOverlay((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded-lg border-2 border-border-default bg-bg-card px-3 py-1.5 text-xs font-bold text-text-primary transition hover:border-cobalt"
+              aria-pressed={showOverlay}
+            >
+              {showOverlay ? (
+                <Eye className="h-3.5 w-3.5 text-cobalt" aria-hidden="true" />
+              ) : (
+                <EyeOff className="h-3.5 w-3.5 text-text-muted" aria-hidden="true" />
               )}
+              {showOverlay ? 'Boxes On' : 'Boxes Off'}
+            </button>
+          </div>
+        </section>
+
+        {/* RIGHT: Wayfinding Intelligence Console */}
+        <aside
+          id="console-panel"
+          className="flex flex-col overflow-hidden rounded-2xl border-2 border-border-strong bg-bg-secondary lg:w-[43%] lg:min-h-0"
+          aria-label="AI analysis console"
+        >
+          {/* Console Tab Bar */}
+          <div className="flex items-center justify-between border-b-2 border-border-subtle bg-bg-card px-3.5 py-2.5">
+            <div className="inline-flex items-center gap-1 rounded-lg bg-bg-secondary p-1" role="tablist">
+              {(
+                [
+                  { id: 'all', label: 'Overview', icon: Layers },
+                  { id: 'objects', label: `Objects (${detections.length})`, icon: ScanEye },
+                  { id: 'text', label: `Text (${ocrResults.length})`, icon: FileText },
+                ] as const
+              ).map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === id}
+                  onClick={() => setActiveTab(id)}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-bold transition',
+                    activeTab === id
+                      ? 'bg-cobalt text-cobalt-ink'
+                      : 'text-text-secondary hover:bg-bg-card hover:text-text-primary'
+                  )}
+                >
+                  <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{label}</span>
+                </button>
+              ))}
             </div>
 
-            {/* Right: Quick Actions */}
-            <div className="pointer-events-auto flex flex-col gap-2 items-end">
+            <button
+              type="button"
+              onClick={() => setShowSpeechSettings((v) => !v)}
+              className={cn(
+                'inline-flex h-9 w-9 items-center justify-center rounded-lg border-2 transition',
+                showSpeechSettings
+                  ? 'border-[#111316] bg-signal text-signal-ink'
+                  : 'border-border-default bg-bg-card text-text-primary hover:border-cobalt'
+              )}
+              aria-label="Toggle speech settings"
+              aria-expanded={showSpeechSettings}
+              title="Audio & speech settings"
+            >
+              <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+
+          {showSpeechSettings && (
+            <div className="space-y-3 border-b-2 border-border-subtle bg-bg-tertiary px-4 py-3.5">
+              <Switch
+                checked={autoDescribe}
+                onCheckedChange={onToggleAutoDescribe}
+                label="Auto-describe new scenes"
+                description="Automatically speak when the scene description updates"
+              />
+              <div className="grid grid-cols-2 gap-4 pt-1">
+                <Slider
+                  label="Speech Rate"
+                  value={[speechRate]}
+                  valueLabel={`${speechRate.toFixed(1)}×`}
+                  showValue
+                  min={0.7}
+                  max={1.8}
+                  step={0.1}
+                  onValueChange={([v]) => onSpeechRateChange(v)}
+                />
+                <Slider
+                  label="Volume"
+                  value={[speechVolume]}
+                  valueLabel={`${Math.round(speechVolume * 100)}%`}
+                  showValue
+                  min={0.1}
+                  max={1.0}
+                  step={0.1}
+                  onValueChange={([v]) => onSpeechVolumeChange(v)}
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="flex-1 space-y-3.5 overflow-y-auto p-3.5 sm:p-4">
+            {activeTab === 'all' && (
+              <>
+                <SpatialRadar detections={detections} />
+                <SceneDescriptionPanel
+                  description={sceneDescription}
+                  vlmSource={vlmSource}
+                  vlmFallback={vlmFallback}
+                  isLoading={isLoading}
+                  isSpeaking={isSpeaking}
+                  onSpeak={onSpeak}
+                  onDescribe={onDescribeScene}
+                />
+                <DetectionList
+                  detections={detections}
+                  onSpeak={onSpeak}
+                  onAnnounceAll={onAnnounceObjects}
+                  isLoading={isLoading}
+                  maxVisible={5}
+                />
+                <OCRPanel
+                  results={ocrResults}
+                  onSpeak={onSpeak}
+                  isLoading={isLoading}
+                  maxVisible={4}
+                />
+              </>
+            )}
+
+            {activeTab === 'objects' && (
+              <>
+                <SpatialRadar detections={detections} />
+                <DetectionList
+                  detections={detections}
+                  onSpeak={onSpeak}
+                  onAnnounceAll={onAnnounceObjects}
+                  isLoading={isLoading}
+                  maxVisible={24}
+                />
+              </>
+            )}
+
+            {activeTab === 'text' && (
+              <OCRPanel
+                results={ocrResults}
+                onSpeak={onSpeak}
+                isLoading={isLoading}
+                maxVisible={24}
+              />
+            )}
+          </div>
+
+          {/* Docked Primary Tactile Action Bar */}
+          <div className="border-t-2 border-border-strong bg-bg-card p-3.5">
+            <div className="grid grid-cols-3 gap-2">
               <Button
-                variant="ghost"
-                size="icon"
+                variant="primary"
+                size="md"
                 onClick={onDescribeScene}
                 disabled={isLoading}
-                className="bg-surface-base/60 backdrop-blur-sm hover:bg-surface-muted/20 text-text-on-dark"
-                aria-label="Describe scene"
+                className="w-full"
               >
-                <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" />
-                </svg>
+                <Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Describe</span>
               </Button>
               <Button
-                variant="ghost"
-                size="icon"
+                variant="secondary"
+                size="md"
                 onClick={onAnnounceObjects}
                 disabled={detections.length === 0}
-                className="bg-surface-base/60 backdrop-blur-sm hover:bg-surface-muted/20 text-text-on-dark"
-                aria-label="Announce objects"
+                className="w-full"
               >
-                <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
-                </svg>
+                <ScanEye className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Objects</span>
+              </Button>
+              <Button
+                variant="secondary"
+                size="md"
+                onClick={onReadText}
+                disabled={ocrResults.length === 0}
+                className="w-full"
+              >
+                <FileText className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Read</span>
               </Button>
             </div>
-          </div>
-        </div>
 
-        {/* Side Panel - Right side on desktop, bottom on mobile */}
-        <div className={cn(
-          'w-full lg:w-1/2 flex flex-col',
-          'lg:border-l lg:border-border-on-dark'
-        )}>
-          {/* Scrollable Panels */}
-          <div className="flex-1 overflow-y-auto p-4 lg:p-6 space-y-4">
-            {/* Scene Description */}
-            <SceneDescriptionPanel
-              description={sceneDescription}
-              isLoading={isLoading}
-              onSpeak={onSpeak}
-              onDescribe={onDescribeScene}
-            />
-
-            {/* Detections */}
-            <DetectionList
-              detections={detections}
-              onSpeak={onSpeak}
-              isLoading={isLoading}
-            />
-
-            {/* OCR Results */}
-            <OCRPanel
-              results={ocrResults}
-              onSpeak={onSpeak}
-              isLoading={isLoading}
-            />
-          </div>
-
-          {/* Bottom Controls */}
-          <div className="p-4 lg:p-6 border-t border-border-on-dark bg-bg-secondary/50 backdrop-blur-xl">
-            <div className="max-w-md mx-auto space-y-3">
-              {/* Quick Action Buttons */}
-              <div className="grid grid-cols-3 gap-2">
-                <Button
-                  variant="primary"
-                  size="sm"
-                  onClick={onDescribeScene}
-                  disabled={isLoading}
-                  className="h-12"
-                >
-                  <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" />
-                  </svg>
-                  <span className="hidden sm:inline">Describe</span>
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={onAnnounceObjects}
-                  disabled={detections.length === 0}
-                  className="h-12"
-                >
-                  <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
-                  </svg>
-                  <span className="hidden sm:inline">Objects</span>
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={onReadText}
-                  disabled={ocrResults.length === 0}
-                  className="h-12"
-                >
-                  <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 19.5A2.5 2.5 0 016.5 17H20" />
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6.5 2H20v20H6.5A2.5 2.5 0 014 19.5v-15A2.5 2.5 0 016.5 2z" />
-                  </svg>
-                  <span className="hidden sm:inline">Read Text</span>
-                </Button>
+            <div className="mt-2.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs text-text-secondary">
+                <kbd className="kbd-cap">D</kbd>
+                <kbd className="kbd-cap">O</kbd>
+                <kbd className="kbd-cap">R</kbd>
+                <kbd className="kbd-cap">Space</kbd>
+                <kbd className="kbd-cap">H</kbd>
               </div>
-
-              {/* Settings Toggles */}
-              <Separator className="my-2" />
-              <div className="grid grid-cols-2 gap-4">
-                <label className="flex items-center justify-between cursor-pointer">
-                  <span className="text-sm text-text-secondary">Auto Describe</span>
-                  <Switch
-                    checked={autoDescribe}
-                    onCheckedChange={onToggleAutoDescribe}
-                    aria-label="Auto describe scene"
-                  />
-                </label>
-                <label className="flex items-center justify-between cursor-pointer">
-                  <span className="text-sm text-text-secondary">High Contrast</span>
-                  <Switch
-                    checked={highContrast}
-                    onCheckedChange={onToggleHighContrast}
-                    aria-label="High contrast mode"
-                  />
-                </label>
-              </div>
+              {isSpeaking ? (
+                <button
+                  type="button"
+                  onClick={onStopSpeaking}
+                  className="btn-danger min-h-[34px] px-3 py-1 text-xs"
+                >
+                  <Square className="h-3 w-3 fill-current" aria-hidden="true" />
+                  Stop Audio
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onToggleAutoDescribe}
+                  className={cn(
+                    'rounded-md border px-2.5 py-1 text-xs font-bold transition',
+                    autoDescribe
+                      ? 'border-[#111316] bg-signal text-signal-ink'
+                      : 'border-border-default bg-bg-secondary text-text-secondary hover:text-text-primary'
+                  )}
+                >
+                  Auto-Describe: {autoDescribe ? 'On' : 'Off'}
+                </button>
+              )}
             </div>
           </div>
-        </div>
+        </aside>
       </main>
+
+      {/* Keyboard Shortcuts Modal */}
+      {showShortcuts && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="shortcuts-title"
+          onClick={() => setShowShortcuts(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border-2 border-border-strong bg-bg-card p-6 shadow-plate-lg"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-4 flex items-center justify-between">
+              <h2
+                id="shortcuts-title"
+                className="font-display text-lg font-extrabold text-text-primary"
+              >
+                Keyboard Shortcuts
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowShortcuts(false)}
+                className="rounded-lg p-1.5 text-text-secondary hover:bg-bg-secondary hover:text-text-primary"
+                aria-label="Close keyboard shortcuts"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </div>
+            <ul className="divide-y divide-border-subtle">
+              {SHORTCUTS.map((s) => (
+                <li key={s.key} className="flex items-center justify-between py-2.5 text-sm">
+                  <span className="text-text-secondary">{s.desc}</span>
+                  <kbd className="kbd-cap ml-3 shrink-0 px-2 py-1">{s.key}</kbd>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

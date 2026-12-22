@@ -1,460 +1,557 @@
 'use client'
 
+import Head from 'next/head'
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { AppShell } from '@/components/app/AppShell'
-import { type CameraViewRef } from '@/components/app/CameraView'
-import { cn } from '@/lib/utils'
+import type { CameraViewRef } from '@/components/app/CameraView'
+import type { Detection, EmergencyAlert, OCRResult, WSMessage } from '@/lib/types'
 
-// Emergency alert type
-interface EmergencyAlert {
-  type: 'proximity' | 'approaching'
-  label: string
-  distance: number
-  direction: string
-  message: string
-  approach_rate?: number
+const MAX_FRAME_BASE64_LENGTH = 680_000 // ~500KB decoded JPEG limit matching backend
+
+function resolveBackendHttpUrl(): string {
+  const envUrl = process.env.NEXT_PUBLIC_BACKEND_URL
+  if (envUrl) return envUrl.replace(/\/$/, '')
+  if (typeof window === 'undefined') return 'http://localhost:8000'
+  const protocol = window.location.protocol
+  const host =
+    window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
+      ? 'localhost:8000'
+      : `${window.location.hostname}:8000`
+  return `${protocol}//${host}`
 }
 
-interface WSMessage {
-  detections?: Array<{
-    bbox: [number, number, number, number]
-    label: string
-    confidence: number
-    distance: number
-    direction: 'left' | 'center' | 'right'
-  }>
-  ocr_results?: Array<{
-    text: string
-    confidence: number
-    bbox?: [number, number, number, number]
-  }>
-  scene_description?: string
-  vlm_source?: string
-  vlm_fallback?: boolean
-  offline_mode?: boolean
-  emergency_alerts?: EmergencyAlert[]
-  latency_ms?: number
-  fps?: number
-  error?: string
-  type?: string
-  message?: string
-  timestamp?: number
+function resolveWebSocketUrl(clientId: string): string {
+  const envUrl = process.env.NEXT_PUBLIC_BACKEND_URL
+  if (envUrl) {
+    try {
+      const parsed = new URL(envUrl)
+      const wsProtocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:'
+      return `${wsProtocol}//${parsed.host}/ws/${clientId}`
+    } catch {
+      // Fall through to auto-detect
+    }
+  }
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+  const backendHost =
+    window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
+      ? 'localhost:8000'
+      : `${window.location.hostname}:8000`
+  return `${protocol}//${backendHost}/ws/${clientId}`
 }
 
 export default function AssistiveApp() {
-  console.log('[AssistiveApp] Component mounting on client')
   const webcamRef = useRef<CameraViewRef>(null)
   const wsRef = useRef<WebSocket | null>(null)
-  const lastFrameTime = useRef(0)
-  const lastEmergencyAlertRef = useRef<string>('')
-  const emergencyDebounceRef = useRef<number>(0)
+  const isUnmountedRef = useRef(false)
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const reconnectAttemptRef = useRef(0)
+  const alertTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const lastFrameTimeRef = useRef(0)
+  const lastEmergencyAlertKeyRef = useRef('')
+  const emergencyDebounceRef = useRef(0)
+  const lastSpokenDescriptionRef = useRef('')
+  const clientIdRef = useRef('')
 
   const [isConnected, setIsConnected] = useState(false)
-  const [detections, setDetections] = useState<Array<{
-    bbox: [number, number, number, number]
-    label: string
-    confidence: number
-    distance: number
-    direction: 'left' | 'center' | 'right'
-  }>>([])
-  const [ocrResults, setOcrResults] = useState<Array<{
-    text: string
-    confidence: number
-    bbox?: [number, number, number, number]
-  }>>([])
+  const [isPaused, setIsPaused] = useState(false)
+  const [detections, setDetections] = useState<Detection[]>([])
+  const [ocrResults, setOcrResults] = useState<OCRResult[]>([])
   const [sceneDescription, setSceneDescription] = useState('')
   const [error, setError] = useState('')
   const [fps, setFps] = useState(0)
   const [latency, setLatency] = useState(0)
+  const [frameWidth, setFrameWidth] = useState(0)
+  const [frameHeight, setFrameHeight] = useState(0)
   const [isLoading, setIsLoading] = useState(false)
-  const [clientId] = useState(() => 'client_' + Math.random().toString(36).substr(2, 9))
-  const [isClient, setIsClient] = useState(false)
+  const [isSpeaking, setIsSpeaking] = useState(false)
+  const [isMuted, setIsMuted] = useState(false)
   const [autoDescribe, setAutoDescribe] = useState(false)
   const [highContrast, setHighContrast] = useState(false)
-  const [lastDescription, setLastDescription] = useState('')
+  const [speechRate, setSpeechRate] = useState(1.1)
+  const [speechVolume, setSpeechVolume] = useState(1.0)
   const [offlineMode, setOfflineMode] = useState(false)
-  const [vlmSource, setVlmSource] = useState<string>('unknown')
+  const [vlmSource, setVlmSource] = useState('unknown')
   const [vlmFallback, setVlmFallback] = useState(false)
   const [emergencyAlerts, setEmergencyAlerts] = useState<EmergencyAlert[]>([])
 
-  // Speak text using browser TTS with emergency priority
+  // Refs for latest state inside stable WebSocket callbacks (prevents reconnect loops!)
+  const autoDescribeRef = useRef(autoDescribe)
+  const isMutedRef = useRef(isMuted)
+  const isPausedRef = useRef(isPaused)
+  const speechRateRef = useRef(speechRate)
+  const speechVolumeRef = useRef(speechVolume)
+  const detectionsRef = useRef(detections)
+  const ocrResultsRef = useRef(ocrResults)
+
+  useEffect(() => {
+    autoDescribeRef.current = autoDescribe
+  }, [autoDescribe])
+  useEffect(() => {
+    isMutedRef.current = isMuted
+  }, [isMuted])
+  useEffect(() => {
+    isPausedRef.current = isPaused
+  }, [isPaused])
+  useEffect(() => {
+    speechRateRef.current = speechRate
+  }, [speechRate])
+  useEffect(() => {
+    speechVolumeRef.current = speechVolume
+  }, [speechVolume])
+  useEffect(() => {
+    detectionsRef.current = detections
+  }, [detections])
+  useEffect(() => {
+    ocrResultsRef.current = ocrResults
+  }, [ocrResults])
+
+  // Load saved preferences once on mount
+  useEffect(() => {
+    clientIdRef.current = 'client_' + Math.random().toString(36).slice(2, 11)
+    const savedAuto = localStorage.getItem('autoDescribe')
+    const savedContrast = localStorage.getItem('highContrast')
+    const savedRate = localStorage.getItem('speechRate')
+    const savedVolume = localStorage.getItem('speechVolume')
+    const savedMuted = localStorage.getItem('isMuted')
+
+    if (savedAuto !== null) setAutoDescribe(savedAuto === 'true')
+    if (savedMuted !== null) setIsMuted(savedMuted === 'true')
+    if (savedRate !== null) {
+      const parsed = parseFloat(savedRate)
+      if (!Number.isNaN(parsed)) setSpeechRate(Math.min(1.8, Math.max(0.7, parsed)))
+    }
+    if (savedVolume !== null) {
+      const parsed = parseFloat(savedVolume)
+      if (!Number.isNaN(parsed)) setSpeechVolume(Math.min(1.0, Math.max(0.1, parsed)))
+    }
+    if (savedContrast === 'true') {
+      setHighContrast(true)
+      document.documentElement.classList.add('high-contrast')
+    }
+  }, [])
+
+  const stopSpeaking = useCallback(() => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel()
+    }
+    setIsSpeaking(false)
+    if (typeof document !== 'undefined') {
+      document.body.classList.remove('emergency-speaking')
+    }
+  }, [])
+
   const speakText = useCallback((text: string, isEmergency = false) => {
-    if (!isClient) return
-    if ('speechSynthesis' in window && text) {
-      const synth = window.speechSynthesis
+    if (typeof window === 'undefined' || !('speechSynthesis' in window) || !text) return
+    if (isMutedRef.current && !isEmergency) return
 
-      // For emergency, cancel everything and speak immediately
-      if (isEmergency) {
-        synth.cancel()
-      }
-
-      const utterance = new SpeechSynthesisUtterance(text)
-      utterance.rate = isEmergency ? 1.2 : 1.1
-      utterance.volume = 1
-      utterance.pitch = isEmergency ? 1.1 : 1
-
-      // Add visual indicator for emergency
-      if (isEmergency) {
-        document.body.classList.add('emergency-speaking')
-        setTimeout(() => document.body.classList.remove('emergency-speaking'), 3000)
-      }
-
-      synth.speak(utterance)
+    const synth = window.speechSynthesis
+    if (isEmergency) {
+      synth.cancel()
+      document.body.classList.add('emergency-speaking')
     }
-  }, [isClient])
 
-  // Initialize
-  useEffect(() => {
-    setIsClient(true)
+    const utterance = new SpeechSynthesisUtterance(text)
+    utterance.rate = isEmergency ? Math.min(1.4, speechRateRef.current + 0.15) : speechRateRef.current
+    utterance.volume = isEmergency ? 1.0 : speechVolumeRef.current
+    utterance.pitch = isEmergency ? 1.08 : 1.0
 
-    // Load saved preferences
-    if (typeof window !== 'undefined') {
-      const savedAutoDescribe = localStorage.getItem('autoDescribe')
-      const savedHighContrast = localStorage.getItem('highContrast')
-      if (savedAutoDescribe !== null) setAutoDescribe(savedAutoDescribe === 'true')
-      if (savedHighContrast !== null) {
-        setHighContrast(savedHighContrast === 'true')
-        document.documentElement.classList.toggle('high-contrast', savedHighContrast === 'true')
-      }
+    utterance.onstart = () => setIsSpeaking(true)
+    utterance.onend = () => {
+      setIsSpeaking(false)
+      if (isEmergency) document.body.classList.remove('emergency-speaking')
     }
+    utterance.onerror = () => {
+      setIsSpeaking(false)
+      if (isEmergency) document.body.classList.remove('emergency-speaking')
+    }
+
+    synth.speak(utterance)
   }, [])
 
-  // Capture frame from webcam and send via WebSocket
-  const captureAndSend = useCallback(() => {
-    if (!webcamRef.current || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-      return
-    }
-
-    const now = performance.now()
-    if (now - lastFrameTime.current < 66) { // ~15 FPS max
-      return
-    }
-    lastFrameTime.current = now
-
-    try {
-      const imageSrc = webcamRef.current.getScreenshot('image/jpeg', 0.7)
-      if (imageSrc) {
-        // Remove data URL prefix to get pure base64
-        const base64 = imageSrc.replace(/^data:image\/jpeg;base64,/, '')
-
-        // Validate frame size (~500KB limit)
-        if (base64.length > 1000000) { // ~1MB base64 = ~750KB decoded
-          console.warn('Frame too large, skipping')
-          return
-        }
-
-        wsRef.current.send(JSON.stringify({ frame: base64 }))
-      }
-    } catch (err) {
-      console.error('Capture error:', err)
-    }
+  const sendFramePayload = useCallback((base64: string, forceDescribe = false) => {
+    const ws = wsRef.current
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false
+    if (base64.length > MAX_FRAME_BASE64_LENGTH) return false
+    ws.send(
+      JSON.stringify({
+        frame: base64,
+        timestamp: Date.now() / 1000,
+        client_id: clientIdRef.current,
+        force_describe: forceDescribe,
+      })
+    )
+    return true
   }, [])
 
-  // Message handler extracted for reuse during reconnection
-  const handleWSMessage = useCallback((event: MessageEvent) => {
-    try {
-      const data: WSMessage = JSON.parse(event.data)
-
-      // Handle mode change notifications
-      if (data.type === 'mode_change') {
-        setOfflineMode(data.offline_mode || false)
-        if (data.message) {
-          setError(data.message)
-          setTimeout(() => setError(''), 5000)
-        }
-        return
+  const captureAndSend = useCallback(
+    (forceDescribe = false) => {
+      if (!webcamRef.current || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+        return false
       }
-
-      // Handle ping/pong - respond to server heartbeats
-      if (data.type === 'ping') {
-        if (wsRef.current?.readyState === WebSocket.OPEN) {
-          wsRef.current.send(JSON.stringify({ type: 'pong', timestamp: data.timestamp }))
-        }
-        return
+      const now = performance.now()
+      if (!forceDescribe && now - lastFrameTimeRef.current < 120) {
+        return false
       }
-      if (data.type === 'pong') {
-        return
-      }
+      lastFrameTimeRef.current = now
 
-      if (data.error) {
-        console.error('Server error:', data.error)
-        setError(data.error)
-        return
-      }
-
-      // Update detections with bounding boxes for canvas overlay
-      if (data.detections) {
-        setDetections(data.detections)
-      }
-
-      // Update OCR results
-      if (data.ocr_results) {
-        setOcrResults(data.ocr_results)
-      }
-
-      // Update scene description
-      if (data.scene_description && data.scene_description !== sceneDescription) {
-        setSceneDescription(data.scene_description)
-        setLastDescription(data.scene_description)
-      }
-
-      // Update VLM metadata
-      if (data.vlm_source) {
-        setVlmSource(data.vlm_source)
-      }
-      if (data.vlm_fallback !== undefined) {
-        setVlmFallback(data.vlm_fallback)
-      }
-
-      // Handle emergency alerts from backend
-      if (data.emergency_alerts && data.emergency_alerts.length > 0) {
-        setEmergencyAlerts(data.emergency_alerts)
-
-        // Speak emergency alerts immediately (highest priority)
-        for (const alert of data.emergency_alerts) {
-          const alertKey = `${alert.type}_${alert.label}_${alert.direction}`
-          const now = Date.now()
-
-          // Debounce: don't repeat same alert within 3 seconds
-          if (alertKey !== lastEmergencyAlertRef.current || now - emergencyDebounceRef.current > 3000) {
-            speakText(alert.message, true)
-            lastEmergencyAlertRef.current = alertKey
-            emergencyDebounceRef.current = now
-          }
-        }
-
-        // Clear emergency alerts after 5 seconds
-        setTimeout(() => setEmergencyAlerts([]), 5000)
-      }
-
-      // Update offline mode
-      if (data.offline_mode !== undefined) {
-        setOfflineMode(data.offline_mode)
-      }
-
-      setLatency(data.latency_ms || 0)
-      setFps(data.fps || 0)
-      setIsLoading(false)
-    } catch (err) {
-      console.error('Message parse error:', err)
-    }
-  }, [sceneDescription, speakText])
-
-  // Create WebSocket connection (reusable for initial connect and reconnect)
-  const createWSConnection = useCallback(() => {
-    let wsUrl: string
-
-    // Allow override via NEXT_PUBLIC_BACKEND_URL env var (e.g., http://192.168.1.50:8000)
-    const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL
-
-    if (backendUrl) {
-      // Parse host from URL (e.g., "http://192.168.1.50:8000" -> "192.168.1.50:8000")
       try {
-        const url = new URL(backendUrl)
-        const backendHost = url.host
-        // Use correct protocol for WebSocket
-        const wsProtocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
-        wsUrl = `${wsProtocol}//${backendHost}/ws/${clientId}`
-        console.log('Connecting to (from NEXT_PUBLIC_BACKEND_URL):', wsUrl)
+        const imageSrc = webcamRef.current.getScreenshot('image/jpeg', 0.72)
+        if (!imageSrc) return false
+        const base64 = imageSrc.replace(/^data:image\/jpeg;base64,/, '')
+        return sendFramePayload(base64, forceDescribe)
       } catch {
-        // Fallback to auto-detection
-        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-        const backendHost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
-          ? 'localhost:8000'
-          : `${window.location.hostname}:8000`
-        wsUrl = `${protocol}//${backendHost}/ws/${clientId}`
-        console.log('Connecting to (fallback):', wsUrl)
+        return false
       }
-    } else {
-      // Auto-detect: same host as frontend, port 8000
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-      const backendHost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
-        ? 'localhost:8000'
-        : `${window.location.hostname}:8000`
-      wsUrl = `${protocol}//${backendHost}/ws/${clientId}`
-      console.log('Connecting to (auto-detect):', wsUrl)
-    }
+    },
+    [sendFramePayload]
+  )
 
-    const ws = new WebSocket(wsUrl)
-    wsRef.current = ws
+  const handleWSMessage = useCallback(
+    (event: MessageEvent) => {
+      try {
+        const data: WSMessage = JSON.parse(event.data)
 
-    ws.onopen = () => {
-      console.log('WebSocket connected')
-      setIsConnected(true)
-      setError('')
-      setOfflineMode(false)
-    }
-
-    ws.onmessage = handleWSMessage
-
-    ws.onclose = (event) => {
-      console.log(`WebSocket disconnected (code: ${event.code}, reason: ${event.reason || 'none'})`)
-      setIsConnected(false)
-      setOfflineMode(true)
-      setError('Connection lost. Reconnecting...')
-
-      // Exponential backoff reconnection (max 30 seconds)
-      const attemptReconnect = (attempt = 1) => {
-        // Check if we should stop reconnecting (component unmounted or manually closed)
-        if (wsRef.current && wsRef.current.readyState !== WebSocket.CLOSED) {
-          console.log('WebSocket no longer closed, stopping reconnect')
+        if (data.type === 'ping') {
+          if (wsRef.current?.readyState === WebSocket.OPEN) {
+            wsRef.current.send(JSON.stringify({ type: 'pong', timestamp: data.timestamp }))
+          }
+          return
+        }
+        if (data.type === 'pong' || data.type === 'frame_dropped') {
           return
         }
 
-        const delay = Math.min(1000 * Math.pow(2, attempt - 1), 30000)
-        console.log(`Reconnection attempt ${attempt} in ${delay}ms`)
-
-        setTimeout(() => {
-          // Double-check we still need to reconnect
-          if (wsRef.current && wsRef.current.readyState !== WebSocket.CLOSED) {
-            return
+        if (data.type === 'mode_change') {
+          setOfflineMode(Boolean(data.offline_mode))
+          if (data.message) {
+            setError(data.message)
           }
+          return
+        }
 
-          const newWs = createWSConnection()
+        if (data.error) {
+          setError(data.error)
+          setIsLoading(false)
+          return
+        }
 
-          // Properly set up event handlers for the new connection
-          newWs.onclose = (closeEvent) => {
-            console.log(`WebSocket disconnected again (code: ${closeEvent.code}, reason: ${closeEvent.reason || 'none'})`)
-            setIsConnected(false)
-            setOfflineMode(true)
-            setError('Connection lost. Reconnecting...')
-            attemptReconnect(attempt + 1)
+        setError('')
+
+        if (data.detections) setDetections(data.detections)
+        if (data.ocr_results) setOcrResults(data.ocr_results)
+        if (data.frame_width) setFrameWidth(data.frame_width)
+        if (data.frame_height) setFrameHeight(data.frame_height)
+        if (data.vlm_source) setVlmSource(data.vlm_source)
+        if (data.vlm_fallback !== undefined) setVlmFallback(data.vlm_fallback)
+        if (data.offline_mode !== undefined) setOfflineMode(data.offline_mode)
+        if (typeof data.latency_ms === 'number') setLatency(data.latency_ms)
+        if (typeof data.fps === 'number') setFps(data.fps)
+
+        if (data.scene_description) {
+          setSceneDescription(data.scene_description)
+          if (
+            autoDescribeRef.current &&
+            data.scene_description !== lastSpokenDescriptionRef.current
+          ) {
+            lastSpokenDescriptionRef.current = data.scene_description
+            speakText(data.scene_description)
           }
-          newWs.onerror = (err) => {
-            console.error('WebSocket error:', err)
-            setError('Connection error. Check if backend is running on port 8000.')
-            // Error will be followed by onclose, which handles reconnection
+        }
+
+        if (data.emergency_alerts && data.emergency_alerts.length > 0) {
+          setEmergencyAlerts(data.emergency_alerts)
+          const now = Date.now()
+          for (const alert of data.emergency_alerts) {
+            const alertKey = `${alert.type}_${alert.label}_${alert.direction}`
+            if (
+              alertKey !== lastEmergencyAlertKeyRef.current ||
+              now - emergencyDebounceRef.current > 3500
+            ) {
+              speakText(alert.message, true)
+              lastEmergencyAlertKeyRef.current = alertKey
+              emergencyDebounceRef.current = now
+            }
           }
-        }, delay)
+          if (alertTimerRef.current) clearTimeout(alertTimerRef.current)
+          alertTimerRef.current = setTimeout(() => setEmergencyAlerts([]), 5000)
+        }
+
+        setIsLoading(false)
+      } catch (err) {
+        console.error('Failed to parse WebSocket message:', err)
+      }
+    },
+    [speakText]
+  )
+
+  // Stable single WebSocket lifecycle with clean unmount cancellation
+  useEffect(() => {
+    isUnmountedRef.current = false
+    if (!clientIdRef.current) {
+      clientIdRef.current = 'client_' + Math.random().toString(36).slice(2, 11)
+    }
+
+    const connect = () => {
+      if (isUnmountedRef.current) return
+      const wsUrl = resolveWebSocketUrl(clientIdRef.current)
+      const ws = new WebSocket(wsUrl)
+      wsRef.current = ws
+
+      ws.onopen = () => {
+        if (isUnmountedRef.current) {
+          ws.close()
+          return
+        }
+        reconnectAttemptRef.current = 0
+        setIsConnected(true)
+        setOfflineMode(false)
+        setError('')
       }
 
-      attemptReconnect(1)
+      ws.onmessage = handleWSMessage
+
+      ws.onerror = () => {
+        if (!isUnmountedRef.current) {
+          setError('Cannot reach backend on port 8000')
+        }
+      }
+
+      ws.onclose = () => {
+        if (isUnmountedRef.current) return
+        setIsConnected(false)
+        setOfflineMode(true)
+        setFps(0)
+        reconnectAttemptRef.current += 1
+        const delay = Math.min(1000 * Math.pow(1.6, reconnectAttemptRef.current - 1), 15000)
+        setError(`Disconnected — reconnecting in ${Math.round(delay / 1000)}s`)
+        reconnectTimerRef.current = setTimeout(connect, delay)
+      }
     }
 
-    ws.onerror = (err) => {
-      console.error('WebSocket error:', err)
-      setError('Connection error. Check if backend is running on port 8000.')
-      // onclose will fire after this and handle reconnection
-    }
-
-    return ws
-  }, [clientId, handleWSMessage])
-
-  // WebSocket connection
-  useEffect(() => {
-    const ws = createWSConnection()
+    connect()
 
     return () => {
-      ws.close()
-    }
-  }, [createWSConnection])
-
-  // Frame capture loop - captures and sends frames at ~15 FPS when connected
-  useEffect(() => {
-    let animationFrameId: number
-    let lastCaptureTime = 0
-
-    const captureLoop = (timestamp: number) => {
-      // Only capture if connected and enough time has passed (~66ms = 15 FPS)
-      if (wsRef.current?.readyState === WebSocket.OPEN && timestamp - lastCaptureTime >= 66) {
-        lastCaptureTime = timestamp
-        captureAndSend()
+      isUnmountedRef.current = true
+      if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current)
+      if (alertTimerRef.current) clearTimeout(alertTimerRef.current)
+      if (wsRef.current) {
+        wsRef.current.onclose = null
+        wsRef.current.close()
+        wsRef.current = null
       }
-      animationFrameId = requestAnimationFrame(captureLoop)
+      stopSpeaking()
     }
+  }, [handleWSMessage, stopSpeaking])
 
-    if (wsRef.current?.readyState === WebSocket.OPEN) {
-      animationFrameId = requestAnimationFrame(captureLoop)
-    }
-
-    return () => {
-      if (animationFrameId) {
-        cancelAnimationFrame(animationFrameId)
-      }
-    }
-  }, [captureAndSend, isConnected])
-
-  // Auto-describe scene when description changes
+  // Frame streaming loop (~8 FPS target keeps CPU smooth & responsive)
   useEffect(() => {
-    if (autoDescribe && sceneDescription && sceneDescription !== lastDescription) {
-      speakText(sceneDescription)
-    }
-  }, [sceneDescription, autoDescribe, lastDescription, speakText])
-
-  // Local emergency detection (works offline too)
-  useEffect(() => {
-    const closeObjects = detections.filter(d => d.distance < 1.0) // Stricter threshold for local
-    if (closeObjects.length > 0) {
-      const closest = closeObjects.reduce((min, d) => d.distance < min.distance ? d : min)
-      const alertKey = `local_${closest.label}_${closest.direction}`
-      const now = Date.now()
-
-      if (alertKey !== lastEmergencyAlertRef.current || now - emergencyDebounceRef.current > 3000) {
-        speakText(`Warning: ${closest.label} at ${closest.distance.toFixed(1)} meters, ${closest.direction}`, true)
-        lastEmergencyAlertRef.current = alertKey
-        emergencyDebounceRef.current = now
+    if (!isConnected || isPaused) return
+    const interval = setInterval(() => {
+      if (!isPausedRef.current) {
+        captureAndSend(false)
       }
-    }
-  }, [detections, speakText])
+    }, 125)
+    return () => clearInterval(interval)
+  }, [isConnected, isPaused, captureAndSend])
 
-  // Handler functions
   const handleDescribeScene = useCallback(() => {
     setIsLoading(true)
-    // The backend will respond with a new scene description via WebSocket
-  }, [])
+    const sent = captureAndSend(true)
+    if (!sent) {
+      // Fallback: if no frame captured or disconnected, clear spinner after short notice
+      setIsLoading(false)
+      if (sceneDescription) {
+        speakText(sceneDescription)
+      } else {
+        setError(
+          isConnected
+            ? 'Waiting for camera frame (or upload a photo to analyze).'
+            : 'Backend is offline. Start FastAPI on port 8000 to analyze scenes.'
+        )
+      }
+    }
+  }, [captureAndSend, isConnected, sceneDescription, speakText])
+
+  const handleAnalyzeImage = useCallback(
+    async (base64: string) => {
+      setIsLoading(true)
+      setError('')
+      // Prefer WebSocket pipeline so detections, OCR, and scene description run together
+      if (sendFramePayload(base64, true)) {
+        return
+      }
+      // Graceful REST fallback message when WebSocket isn't connected
+      try {
+        const base = resolveBackendHttpUrl()
+        const res = await fetch(`${base}/api/describe`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ frame: base64 }),
+        })
+        if (!res.ok) throw new Error(`Server responded ${res.status}`)
+        const data = await res.json()
+        const desc = data?.description?.description
+        if (desc) {
+          setSceneDescription(desc)
+          setVlmSource(data?.description?.source || 'unknown')
+          setVlmFallback(Boolean(data?.description?.fallback))
+        }
+      } catch {
+        setError('Backend offline — start FastAPI on port 8000 to analyze uploaded photos.')
+      } finally {
+        setIsLoading(false)
+      }
+    },
+    [sendFramePayload]
+  )
 
   const handleAnnounceObjects = useCallback(() => {
-    const text = detections.length > 0
-      ? detections.map(d => `${d.label} at ${d.distance.toFixed(1)} meters, ${d.direction}`).join('. ')
-      : 'No objects detected'
+    const items = detectionsRef.current
+    const text =
+      items.length > 0
+        ? items
+            .slice(0, 6)
+            .sort((a, b) => a.distance - b.distance)
+            .map((d) => `${d.label} at ${d.distance.toFixed(1)} meters, ${d.direction}`)
+            .join('. ')
+        : 'No objects detected'
     speakText(text)
-  }, [detections, speakText])
+  }, [speakText])
 
   const handleReadText = useCallback(() => {
-    const text = ocrResults.length > 0
-      ? ocrResults.map(o => o.text).join('. ')
-      : 'No text detected'
+    const items = ocrResultsRef.current
+    const text =
+      items.length > 0 ? items.map((o) => o.text).join('. ') : 'No text detected'
     speakText(text)
-  }, [ocrResults, speakText])
+  }, [speakText])
 
   const handleToggleAutoDescribe = useCallback(() => {
-    const newValue = !autoDescribe
-    setAutoDescribe(newValue)
-    localStorage.setItem('autoDescribe', String(newValue))
-  }, [autoDescribe])
+    setAutoDescribe((prev) => {
+      const next = !prev
+      localStorage.setItem('autoDescribe', String(next))
+      return next
+    })
+  }, [])
 
   const handleToggleHighContrast = useCallback(() => {
-    const newValue = !highContrast
-    setHighContrast(newValue)
-    localStorage.setItem('highContrast', String(newValue))
-    document.documentElement.classList.toggle('high-contrast', newValue)
-  }, [highContrast])
+    setHighContrast((prev) => {
+      const next = !prev
+      localStorage.setItem('highContrast', String(next))
+      document.documentElement.classList.toggle('high-contrast', next)
+      return next
+    })
+  }, [])
+
+  const handleToggleMute = useCallback(() => {
+    setIsMuted((prev) => {
+      const next = !prev
+      localStorage.setItem('isMuted', String(next))
+      if (next) stopSpeaking()
+      return next
+    })
+  }, [stopSpeaking])
+
+  const handleSpeechRateChange = useCallback((rate: number) => {
+    setSpeechRate(rate)
+    localStorage.setItem('speechRate', String(rate))
+  }, [])
+
+  const handleSpeechVolumeChange = useCallback((vol: number) => {
+    setSpeechVolume(vol)
+    localStorage.setItem('speechVolume', String(vol))
+  }, [])
+
+  // Keyboard-first accessibility shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
+      if (e.metaKey || e.ctrlKey || e.altKey) return
+
+      switch (e.key.toLowerCase()) {
+        case 'd':
+          e.preventDefault()
+          handleDescribeScene()
+          break
+        case 'o':
+          e.preventDefault()
+          handleAnnounceObjects()
+          break
+        case 'r':
+          e.preventDefault()
+          handleReadText()
+          break
+        case 'm':
+          e.preventDefault()
+          handleToggleMute()
+          break
+        case 'h':
+          e.preventDefault()
+          handleToggleHighContrast()
+          break
+        case ' ':
+          if (target?.tagName === 'BUTTON' || target?.tagName === 'A') return
+          e.preventDefault()
+          setIsPaused((p) => !p)
+          break
+        case 'escape':
+          stopSpeaking()
+          break
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [
+    handleDescribeScene,
+    handleAnnounceObjects,
+    handleReadText,
+    handleToggleMute,
+    handleToggleHighContrast,
+    stopSpeaking,
+  ])
 
   return (
-    <div className={cn(`min-h-screen bg-bg-primary flex flex-col`, highContrast && 'high-contrast', offlineMode && 'offline-mode')}>
+    <>
+      <Head>
+        <title>Live Assistant — Assistive AI Platform</title>
+      </Head>
       <AppShell
         isConnected={isConnected}
+        isPaused={isPaused}
         detections={detections}
         ocrResults={ocrResults}
         sceneDescription={sceneDescription}
         isLoading={isLoading}
+        isSpeaking={isSpeaking}
+        isMuted={isMuted}
         fps={fps}
         latency={latency}
+        frameWidth={frameWidth}
+        frameHeight={frameHeight}
         error={error}
-        onSpeak={speakText}
+        onSpeak={(text) => speakText(text, false)}
+        onStopSpeaking={stopSpeaking}
         onDescribeScene={handleDescribeScene}
         onAnnounceObjects={handleAnnounceObjects}
         onReadText={handleReadText}
+        onTogglePause={() => setIsPaused((p) => !p)}
+        onToggleMute={handleToggleMute}
         onToggleAutoDescribe={handleToggleAutoDescribe}
         onToggleHighContrast={handleToggleHighContrast}
+        onSpeechRateChange={handleSpeechRateChange}
+        onSpeechVolumeChange={handleSpeechVolumeChange}
+        onAnalyzeImage={handleAnalyzeImage}
         autoDescribe={autoDescribe}
         highContrast={highContrast}
+        speechRate={speechRate}
+        speechVolume={speechVolume}
         offlineMode={offlineMode}
         vlmSource={vlmSource}
         vlmFallback={vlmFallback}
         emergencyAlerts={emergencyAlerts}
+        onDismissAlerts={() => setEmergencyAlerts([])}
         cameraRef={webcamRef as React.RefObject<CameraViewRef>}
       />
-    </div>
+    </>
   )
 }

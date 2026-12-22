@@ -335,7 +335,7 @@ class OCRService:
             r'(?<!\w)0(?!\w)': 'O',  # standalone zero to capital O
             r'(?<!\w)O(?=\d)': '0',  # O followed by digit to zero (contextual)
             r'(?<!\w)1(?!\w)': 'I',  # standalone one to capital I
-            r'(?<!\w)[lI](?!\w)': '1',  # lowercase L or I to one
+            r'(?<!\w)l(?=\d)': '1',  # lowercase L before digit to one
             r'(?<!\w)5(?!\w)': 'S',  # standalone five to S
             r'(?<!\w)S(?=\d)': '5',  # S followed by digit to 5
             r'(?<!\w)8(?!\w)': 'B',  # standalone eight to B

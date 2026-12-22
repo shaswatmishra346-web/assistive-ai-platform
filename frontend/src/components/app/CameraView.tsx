@@ -2,7 +2,18 @@
 
 import * as React from 'react'
 import Webcam from 'react-webcam'
-import { cn } from '@/lib/utils'
+import {
+  Camera,
+  CameraOff,
+  FlipHorizontal2,
+  ImageUp,
+  RefreshCw,
+  ShieldAlert,
+  SwitchCamera,
+  X,
+} from 'lucide-react'
+import { cn, formatDistance } from '@/lib/utils'
+import type { Detection, OCRResult } from '@/lib/types'
 
 export interface CameraViewRef {
   // eslint-disable-next-line no-unused-vars
@@ -12,421 +23,470 @@ export interface CameraViewRef {
 }
 
 export interface CameraViewProps {
-  ref?: React.RefObject<CameraViewRef | null>
-  videoConstraints?: MediaTrackConstraints
-  mirrored?: boolean
-  screenshotFormat?: 'image/jpeg' | 'image/png' | 'image/webp'
-  screenshotQuality?: number
+  detections?: Detection[]
+  ocrResults?: OCRResult[]
+  frameWidth?: number
+  frameHeight?: number
+  showOverlay?: boolean
+  isPaused?: boolean
   className?: string
-// eslint-disable-next-line no-unused-vars
+  // eslint-disable-next-line no-unused-vars
   onError?: (_error: Error) => void
   onLoad?: () => void
+  // eslint-disable-next-line no-unused-vars
+  onAnalyzeImage?: (_base64: string, _previewUrl: string) => void
 }
 
-// Detect if we're on a mobile device (has touch screen, small screen, or mobile user agent)
-const isMobileDevice = (): boolean => {
+const MAX_SEND_WIDTH = 960
+
+function isLikelyMobile(): boolean {
   if (typeof window === 'undefined') return false
-  return (
-    'ontouchstart' in window ||
-    navigator.maxTouchPoints > 0 ||
-    /Mobi|Android|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) ||
-    window.innerWidth < 768
-  )
+  return /Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
 }
 
-// Get default video constraints based on device type
-const getDefaultVideoConstraints = (): MediaTrackConstraints => {
-  const mobile = isMobileDevice()
-  return {
-    // On mobile, prefer back (environment) camera; on desktop, use front (user) camera directly
-    facingMode: mobile ? { ideal: 'environment' } : 'user',
-    width: { ideal: 1280, max: 1920 },
-    height: { ideal: 720, max: 1080 },
-    frameRate: { ideal: 30, max: 30 },
-  }
-}
-
-// Get progressive fallback constraints (tried in order)
-const getFallbackConstraintsList = (): MediaTrackConstraints[] => {
-  const mobile = isMobileDevice()
-  return [
-    // First fallback: lower resolution, same facing mode
-    {
-      facingMode: mobile ? { ideal: 'environment' } : 'user',
-      width: { ideal: 640, max: 1280 },
-      height: { ideal: 480, max: 720 },
-      frameRate: { ideal: 15, max: 30 },
-    },
-    // Second fallback: any camera, lower resolution
-    {
-      facingMode: 'user',
-      width: { ideal: 640, max: 1280 },
-      height: { ideal: 480, max: 720 },
-      frameRate: { ideal: 15, max: 30 },
-    },
-    // Third fallback: minimal constraints
-    {
-      width: { ideal: 320, max: 640 },
-      height: { ideal: 240, max: 480 },
-      frameRate: { ideal: 10, max: 15 },
-    },
-  ]
-}
-
-// Progressive fallback constraint index tracker
-const useProgressiveConstraints = (initialConstraints: MediaTrackConstraints) => {
-  const [constraints, setConstraints] = React.useState<MediaTrackConstraints>(initialConstraints)
-  const [fallbackIndex, setFallbackIndex] = React.useState(0)
-  const fallbackList = getFallbackConstraintsList()
-
-  const tryNextFallback = React.useCallback((): MediaTrackConstraints | null => {
-    if (fallbackIndex < fallbackList.length) {
-      const nextConstraints = fallbackList[fallbackIndex]
-      setFallbackIndex(prev => prev + 1)
-      setConstraints(nextConstraints)
-      return nextConstraints
-    }
-    return null
-  }, [fallbackIndex, fallbackList])
-
-  const resetConstraints = React.useCallback(() => {
-    setConstraints(initialConstraints)
-    setFallbackIndex(0)
-  }, [initialConstraints])
-
-  return { constraints, tryNextFallback, resetConstraints, hasMoreFallbacks: fallbackIndex < fallbackList.length }
+function getObstacleColor(distance: number): string {
+  if (distance < 1.5) return '#B42318'
+  if (distance < 3.0) return '#FFD000'
+  return '#0B6B3A'
 }
 
 export const CameraView = React.forwardRef<CameraViewRef, CameraViewProps>(
   (
     {
-      videoConstraints = getDefaultVideoConstraints(),
-      mirrored = false,
-      screenshotFormat = 'image/jpeg',
-      screenshotQuality = 0.8,
+      detections = [],
+      ocrResults = [],
+      frameWidth = 0,
+      frameHeight = 0,
+      showOverlay = true,
+      isPaused = false,
       className,
       onError,
       onLoad,
-      ...props
+      onAnalyzeImage,
     },
     ref
   ) => {
-    const [hasError, setHasError] = React.useState(false)
-    const [isLoaded, setIsLoaded] = React.useState(false)
-    const [errorMessage, setErrorMessage] = React.useState<string | null>(null)
-    const [showPermissionPrompt, setShowPermissionPrompt] = React.useState(false)
-    const [isRequestingPermission, setIsRequestingPermission] = React.useState(false)
-    const [showHTTPSWarning, setShowHTTPSWarning] = React.useState(false)
-    const { constraints, tryNextFallback, resetConstraints, hasMoreFallbacks } = useProgressiveConstraints(videoConstraints)
     const webcamRef = React.useRef<Webcam>(null)
+    const captureCanvasRef = React.useRef<HTMLCanvasElement | null>(null)
+    const overlayCanvasRef = React.useRef<HTMLCanvasElement | null>(null)
+    const containerRef = React.useRef<HTMLDivElement | null>(null)
+    const fileInputRef = React.useRef<HTMLInputElement | null>(null)
 
-    // Check for secure context (HTTPS or localhost) - required for camera access
+    const [facingMode, setFacingMode] = React.useState<'user' | 'environment'>('environment')
+    const [mirrored, setMirrored] = React.useState(false)
+    const [isLoaded, setIsLoaded] = React.useState(false)
+    const [hasError, setHasError] = React.useState(false)
+    const [errorMessage, setErrorMessage] = React.useState<string | null>(null)
+    const [isInsecureContext, setIsInsecureContext] = React.useState(false)
+    const [retryKey, setRetryKey] = React.useState(0)
+    const [uploadedPreview, setUploadedPreview] = React.useState<string | null>(null)
+    const [uploadedDims, setUploadedDims] = React.useState<{ w: number; h: number }>({ w: 0, h: 0 })
+
     React.useEffect(() => {
-      if (typeof window !== 'undefined') {
-        const secure = window.isSecureContext
-        if (!secure) {
-          setShowHTTPSWarning(true)
-          setErrorMessage(
-            'Camera requires HTTPS. Please access this site via HTTPS or use localhost. ' +
-            'For local network access, use a reverse proxy with SSL (e.g., ngrok, cloudflared).'
-          )
-        }
+      if (typeof window === 'undefined') return
+      setFacingMode(isLikelyMobile() ? 'environment' : 'user')
+      if (!window.isSecureContext) {
+        setIsInsecureContext(true)
+        setErrorMessage(
+          'Live camera requires HTTPS or localhost. Upload a photo below to test all AI models.'
+        )
       }
     }, [])
 
-    // Get the actual video element from the Webcam component
+    const videoConstraints = React.useMemo<MediaTrackConstraints>(
+      () => ({
+        facingMode: { ideal: facingMode },
+        width: { ideal: 1280, max: 1920 },
+        height: { ideal: 720, max: 1080 },
+      }),
+      [facingMode]
+    )
+
     const getVideoElement = React.useCallback((): HTMLVideoElement | null => {
       return webcamRef.current?.video || null
     }, [])
 
-    // Request camera permission explicitly
-    const requestPermission = React.useCallback(async (): Promise<boolean> => {
-      if (typeof navigator === 'undefined' || !navigator.mediaDevices) {
-        setErrorMessage('Camera API not available in this browser')
-        return false
-      }
-
-      // Check secure context before requesting
-      if (typeof window !== 'undefined' && !window.isSecureContext) {
-        setErrorMessage(
-          'Camera requires HTTPS. Please access this site via HTTPS or use localhost. ' +
-          'For local network access, use a reverse proxy with SSL (e.g., ngrok, cloudflared).'
-        )
-        setShowHTTPSWarning(true)
-        return false
-      }
-
-      setIsRequestingPermission(true)
-      setErrorMessage(null)
-
-      try {
-        // Try to get user media with simplified constraints first
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: getFallbackConstraintsList()[0], // Use first fallback (lowest requirement)
-        })
-        // Stop the test stream immediately
-        stream.getTracks().forEach(track => track.stop())
-        return true
-      } catch (err) {
-        console.error('Camera permission request failed:', err)
-        const error = err as Error & { name?: string }
-        if (error.name === 'NotAllowedError' || error.name === 'PermissionDeniedError') {
-          setErrorMessage('Camera access denied. Please enable camera permissions in your browser settings and click "Retry".')
-        } else if (error.name === 'NotFoundError') {
-          setErrorMessage('No camera found. Please connect a camera and try again.')
-        } else if (error.name === 'NotReadableError') {
-          setErrorMessage('Camera is in use by another application. Please close other apps using the camera.')
-        } else if (error.name === 'OverconstrainedError') {
-          setErrorMessage('Camera constraints not supported. Trying fallback settings...')
-          // Try next fallback
-          tryNextFallback()
-        } else {
-          setErrorMessage(`Camera error: ${error.message}`)
-        }
-        return false
-      } finally {
-        setIsRequestingPermission(false)
-      }
-    }, [tryNextFallback])
-
-    React.useImperativeHandle(ref, () => ({
-      getScreenshot: (format?: string, quality?: number) => {
+    const captureFrame = React.useCallback(
+      (format = 'image/jpeg', quality = 0.72): string | null => {
+        if (uploadedPreview) return null
         const video = getVideoElement()
-        if (!video) return null
-        const canvas = document.createElement('canvas')
-        canvas.width = video.videoWidth
-        canvas.height = video.videoHeight
+        if (!video || video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) {
+          return null
+        }
+
+        const scale = video.videoWidth > MAX_SEND_WIDTH ? MAX_SEND_WIDTH / video.videoWidth : 1
+        const targetW = Math.max(64, Math.round(video.videoWidth * scale))
+        const targetH = Math.max(64, Math.round(video.videoHeight * scale))
+
+        if (!captureCanvasRef.current) {
+          captureCanvasRef.current = document.createElement('canvas')
+        }
+        const canvas = captureCanvasRef.current
+        if (canvas.width !== targetW) canvas.width = targetW
+        if (canvas.height !== targetH) canvas.height = targetH
+
         const ctx = canvas.getContext('2d')
         if (!ctx) return null
+
+        ctx.save()
         if (mirrored) {
-          ctx.translate(canvas.width, 0)
+          ctx.translate(targetW, 0)
           ctx.scale(-1, 1)
         }
-        ctx.drawImage(video, 0, 0)
-        return canvas.toDataURL(format || screenshotFormat, quality || screenshotQuality)
+        ctx.drawImage(video, 0, 0, targetW, targetH)
+        ctx.restore()
+
+        return canvas.toDataURL(format, quality)
       },
+      [getVideoElement, mirrored, uploadedPreview]
+    )
+
+    const requestPermission = React.useCallback(async (): Promise<boolean> => {
+      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+        setHasError(true)
+        setErrorMessage('Camera API is not available in this browser.')
+        return false
+      }
+      setHasError(false)
+      setErrorMessage(null)
+      setIsLoaded(false)
+      setUploadedPreview(null)
+      setRetryKey((k) => k + 1)
+      return true
+    }, [])
+
+    React.useImperativeHandle(ref, () => ({
+      getScreenshot: captureFrame,
       getVideoElement,
       requestPermission,
     }))
 
-    // eslint-disable-next-line no-unused-vars
-    const handleError = React.useCallback((_error: React.SyntheticEvent<HTMLVideoElement>) => {
-      setHasError(true)
-      const err = new Error('Camera access denied or unavailable')
-
-      // Try to get more specific error from the video element
-      const videoEl = getVideoElement()
-      if (videoEl && videoEl.error) {
-        const mediaError = videoEl.error
-        // MediaError uses numeric codes, not names
-        switch (mediaError.code) {
-          case MediaError.MEDIA_ERR_ABORTED:
-            setErrorMessage('Camera access was aborted. Please try again.')
-            break
-          case MediaError.MEDIA_ERR_NETWORK:
-            setErrorMessage('Network error occurred while accessing camera.')
-            break
-          case MediaError.MEDIA_ERR_DECODE:
-            setErrorMessage('Camera stream could not be decoded. Trying fallback settings...')
-            const nextConstraints = tryNextFallback()
-            if (nextConstraints) {
-              setHasError(false)
-              return
-            }
-            break
-          case MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED:
-            setErrorMessage('Camera format not supported. Trying fallback settings...')
-            const fallbackConstraints = tryNextFallback()
-            if (fallbackConstraints) {
-              setHasError(false)
-              return
-            }
-            break
-          default:
-            setErrorMessage('Camera access denied. Please grant camera permissions in your browser settings.')
-        }
-      } else {
-        setErrorMessage('Camera access denied. Please grant camera permissions in your browser settings.')
-      }
-      onError?.(err)
-    }, [getVideoElement, onError, tryNextFallback])
-
-    const handleLoad = React.useCallback(() => {
+    const handleUserMedia = React.useCallback(() => {
       setIsLoaded(true)
+      setHasError(false)
       setErrorMessage(null)
-      setShowPermissionPrompt(false)
       onLoad?.()
     }, [onLoad])
 
-    // Handle case where camera takes too long to initialize
-    React.useEffect(() => {
-      if (isLoaded || hasError || showHTTPSWarning) return
-      const timer = setTimeout(() => {
-        if (!isLoaded && !hasError && !isRequestingPermission && !showHTTPSWarning) {
-          // Try fallback constraints before showing permission prompt
-          const nextConstraints = tryNextFallback()
-          if (!nextConstraints) {
-            setErrorMessage('Camera is taking too long to start. Please check permissions.')
-            setShowPermissionPrompt(true)
-          }
+    const handleUserMediaError = React.useCallback(
+      (err: string | DOMException) => {
+        setHasError(true)
+        setIsLoaded(false)
+        const name = typeof err === 'string' ? err : err?.name || 'Error'
+        let friendly = 'Unable to start camera. Check permissions or upload a photo instead.'
+        if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+          friendly =
+            'Camera permission was denied. Allow camera access in your browser bar, or upload a photo to analyze.'
+        } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+          friendly =
+            'No camera detected on this device. Upload any photo below to run detection, OCR, and scene description.'
+        } else if (name === 'NotReadableError' || name === 'TrackStartError') {
+          friendly = 'Your camera is currently in use by another app. Close it and retry.'
+        } else if (name === 'OverconstrainedError') {
+          friendly = 'Requested resolution is not supported by this camera. Try switching cameras.'
         }
-      }, 5000)
-      return () => clearTimeout(timer)
-    }, [isLoaded, hasError, isRequestingPermission, showHTTPSWarning, tryNextFallback])
+        setErrorMessage(friendly)
+        onError?.(err instanceof Error ? err : new Error(friendly))
+      },
+      [onError]
+    )
 
-    // Auto-request permission on mount
-    React.useEffect(() => {
-      if (!isLoaded && !hasError && !showPermissionPrompt && !showHTTPSWarning) {
-        requestPermission().then(granted => {
-          if (granted && !isLoaded) {
-            // Permission granted, Webcam should now work
-            setErrorMessage(null)
-          } else if (!granted) {
-            setShowPermissionPrompt(true)
+    const handleFileSelected = React.useCallback(
+      (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0]
+        if (!file) return
+        const reader = new FileReader()
+        reader.onload = () => {
+          const dataUrl = reader.result as string
+          const img = new Image()
+          img.onload = () => {
+            const scale = img.width > MAX_SEND_WIDTH ? MAX_SEND_WIDTH / img.width : 1
+            const targetW = Math.max(64, Math.round(img.width * scale))
+            const targetH = Math.max(64, Math.round(img.height * scale))
+            const canvas = document.createElement('canvas')
+            canvas.width = targetW
+            canvas.height = targetH
+            const ctx = canvas.getContext('2d')
+            if (!ctx) return
+            ctx.drawImage(img, 0, 0, targetW, targetH)
+            const resizedUrl = canvas.toDataURL('image/jpeg', 0.8)
+            const base64 = resizedUrl.replace(/^data:image\/jpeg;base64,/, '')
+            setUploadedPreview(resizedUrl)
+            setUploadedDims({ w: targetW, h: targetH })
+            onAnalyzeImage?.(base64, resizedUrl)
           }
-        })
+          img.src = dataUrl
+        }
+        reader.readAsDataURL(file)
+        e.target.value = ''
+      },
+      [onAnalyzeImage]
+    )
+
+    React.useEffect(() => {
+      const canvas = overlayCanvasRef.current
+      const container = containerRef.current
+      if (!canvas || !container) return
+
+      const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1
+      const cw = container.clientWidth
+      const ch = container.clientHeight
+      if (cw === 0 || ch === 0) return
+
+      canvas.width = Math.round(cw * dpr)
+      canvas.height = Math.round(ch * dpr)
+      canvas.style.width = `${cw}px`
+      canvas.style.height = `${ch}px`
+
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      ctx.clearRect(0, 0, cw, ch)
+
+      if (!showOverlay) return
+
+      const video = getVideoElement()
+      const srcW = frameWidth || (uploadedPreview ? uploadedDims.w : video?.videoWidth || 0)
+      const srcH = frameHeight || (uploadedPreview ? uploadedDims.h : video?.videoHeight || 0)
+      if (!srcW || !srcH) return
+
+      const mediaAspect = srcW / srcH
+      const containerAspect = cw / ch
+      let drawW = cw
+      let drawH = ch
+      let offsetX = 0
+      let offsetY = 0
+      if (mediaAspect > containerAspect) {
+        drawW = cw
+        drawH = cw / mediaAspect
+        offsetY = (ch - drawH) / 2
+      } else {
+        drawH = ch
+        drawW = ch * mediaAspect
+        offsetX = (cw - drawW) / 2
       }
-    }, [requestPermission, isLoaded, hasError, showPermissionPrompt, showHTTPSWarning])
 
-    const handleRetry = React.useCallback(() => {
-      setHasError(false)
-      setIsLoaded(false)
-      setErrorMessage(null)
-      setShowPermissionPrompt(false)
-      setShowHTTPSWarning(false)
-      // Reset constraints to initial and try again
-      resetConstraints()
-      requestPermission()
-    }, [requestPermission, resetConstraints])
+      const scaleX = drawW / srcW
+      const scaleY = drawH / srcH
 
-    const handlePermissionClick = React.useCallback(() => {
-      setShowPermissionPrompt(false)
-      requestPermission()
-    }, [requestPermission])
+      // OCR polygons (dashed cobalt/yellow)
+      ctx.save()
+      for (const item of ocrResults) {
+        if (!item.bbox || !Array.isArray(item.bbox[0])) continue
+        const pts = item.bbox as number[][]
+        if (pts.length >= 4) {
+          ctx.beginPath()
+          pts.forEach(([px, py], i) => {
+            const x = offsetX + (mirrored && !uploadedPreview ? srcW - px : px) * scaleX
+            const y = offsetY + py * scaleY
+            if (i === 0) ctx.moveTo(x, y)
+            else ctx.lineTo(x, y)
+          })
+          ctx.closePath()
+          ctx.strokeStyle = '#FFD000'
+          ctx.lineWidth = 2.5
+          ctx.setLineDash([6, 4])
+          ctx.stroke()
+          ctx.setLineDash([])
+        }
+      }
+      ctx.restore()
 
-    // Show HTTPS warning
-    if (showHTTPSWarning) {
-      return (
-        <div className={cn('relative flex items-center justify-center bg-surface-900/50 border border-border-subtle rounded-2xl', className)}>
-          <div className="text-center p-8">
-            <svg className="mx-auto h-12 w-12 text-status-warning" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-            </svg>
-            <h3 className="mt-4 text-heading-sm text-text-primary">HTTPS Required for Camera</h3>
-            <p className="mt-2 text-body-sm text-text-muted max-w-xs mx-auto">
-              {errorMessage}
-            </p>
-            <div className="mt-4 p-3 bg-surface-base/50 rounded-lg text-left text-xs text-text-muted">
-              <p className="font-medium mb-1">Quick fixes:</p>
-              <ul className="list-disc list-inside space-y-1">
-                <li>Use <code>localhost:3000</code> instead of IP address</li>
-                <li>Use <a href="https://ngrok.com" target="_blank" rel="noopener noreferrer" className="underline">ngrok</a> for HTTPS tunnel</li>
-                <li>Use <a href="https://github.com/cloudflare/cloudflared" target="_blank" rel="noopener noreferrer" className="underline">cloudflared</a> tunnel</li>
-                <li>Configure SSL certificates for your local IP</li>
-              </ul>
-            </div>
-            <button
-              onClick={handleRetry}
-              className="mt-4 px-4 py-2 bg-surface-muted text-surface-strong rounded-lg hover:brightness-110"
-              disabled={isRequestingPermission}
-            >
-              {isRequestingPermission ? 'Checking...' : 'Retry'}
-            </button>
-          </div>
-        </div>
-      )
-    }
+      // Object detection signage boxes
+      for (const det of detections) {
+        const [bx1, by1, bx2, by2] = det.bbox
+        const rawX1 = mirrored && !uploadedPreview ? srcW - bx2 : bx1
+        const rawX2 = mirrored && !uploadedPreview ? srcW - bx1 : bx2
+        const x = offsetX + rawX1 * scaleX
+        const y = offsetY + by1 * scaleY
+        const w = Math.max(2, (rawX2 - rawX1) * scaleX)
+        const h = Math.max(2, (by2 - by1) * scaleY)
+        const color = getObstacleColor(det.distance)
+        const inkOnTag = det.distance >= 1.5 && det.distance < 3.0 ? '#111316' : '#FFFFFF'
 
-    if (hasError) {
-      return (
-        <div className={cn('relative flex items-center justify-center bg-surface-900/50 border border-border-subtle rounded-2xl', className)}>
-          <div className="text-center p-8">
-            <svg className="mx-auto h-12 w-12 text-text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
-            </svg>
-            <h3 className="mt-4 text-heading-sm text-text-primary">Camera Unavailable</h3>
-            <p className="mt-2 text-body-sm text-text-muted">{errorMessage || 'Please grant camera permissions to use this feature'}</p>
-            {hasMoreFallbacks && (
-              <button
-                onClick={() => {
-                  tryNextFallback()
-                  setHasError(false)
-                  setIsLoaded(false)
-                }}
-                className="mt-4 px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:brightness-110"
-                disabled={isRequestingPermission}
-              >
-                Try Fallback Settings
-              </button>
-            )}
-            <button
-              onClick={handleRetry}
-              className="mt-4 px-4 py-2 bg-surface-muted text-surface-strong rounded-lg hover:brightness-110 ml-2"
-              disabled={isRequestingPermission}
-            >
-              {isRequestingPermission ? 'Requesting...' : 'Retry'}
-            </button>
-          </div>
-        </div>
-      )
-    }
+        ctx.strokeStyle = color
+        ctx.lineWidth = det.distance < 1.5 ? 3.5 : 2.5
+        ctx.strokeRect(x, y, w, h)
 
-    if (showPermissionPrompt) {
-      return (
-        <div className={cn('relative flex items-center justify-center bg-surface-900/50 border border-border-subtle rounded-2xl', className)}>
-          <div className="text-center p-8">
-            <svg className="mx-auto h-12 w-12 text-text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
-            </svg>
-            <h3 className="mt-4 text-heading-sm text-text-primary">Camera Permission Required</h3>
-            <p className="mt-2 text-body-sm text-text-muted max-w-xs mx-auto">
-              This app needs camera access to provide visual assistance. Please click "Allow" when prompted by your browser.
-            </p>
-            <button
-              onClick={handlePermissionClick}
-              className="mt-4 px-6 py-2 bg-primary text-primary-foreground rounded-lg hover:brightness-110 disabled:opacity-50"
-              disabled={isRequestingPermission}
-            >
-              {isRequestingPermission ? 'Requesting Permission...' : 'Allow Camera Access'}
-            </button>
-            <p className="mt-3 text-xs text-text-muted">
-              If you blocked camera access, check your browser's address bar for a camera icon
-            </p>
-          </div>
-        </div>
-      )
-    }
+        const label = `${det.label.toUpperCase()} · ${formatDistance(det.distance)}`
+        ctx.font = '700 11px "JetBrains Mono", Consolas, monospace'
+        const textWidth = ctx.measureText(label).width
+        const pillW = textWidth + 14
+        const pillH = 22
+        const pillX = Math.max(4, Math.min(cw - pillW - 4, x))
+        const pillY = y >= pillH + 4 ? y - pillH - 2 : y + 4
+
+        ctx.fillStyle = color
+        ctx.beginPath()
+        ctx.roundRect(pillX, pillY, pillW, pillH, 4)
+        ctx.fill()
+
+        ctx.fillStyle = inkOnTag
+        ctx.fillText(label, pillX + 7, pillY + 14.5)
+      }
+    }, [
+      detections,
+      ocrResults,
+      frameWidth,
+      frameHeight,
+      showOverlay,
+      mirrored,
+      uploadedPreview,
+      uploadedDims,
+      getVideoElement,
+    ])
+
+    const showFallbackCard = !uploadedPreview && (isInsecureContext || hasError)
 
     return (
-      <div className={cn('relative overflow-hidden bg-black', className)}>
-        <Webcam
-          ref={webcamRef}
-          videoConstraints={constraints}
-          mirrored={mirrored}
-          screenshotFormat={screenshotFormat}
-          screenshotQuality={screenshotQuality}
-          onError={handleError}
-          onLoad={handleLoad}
-          className={cn(
-            'w-full h-full object-cover transition-opacity duration-300',
-            isLoaded ? 'opacity-100' : 'opacity-0'
-          )}
-          style={{
-            transform: mirrored ? 'scaleX(-1)' : 'none',
-          }}
-          {...props}
+      <div
+        ref={containerRef}
+        className={cn(
+          'relative flex w-full items-center justify-center overflow-hidden rounded-2xl border-2 border-border-strong bg-[#15181E]',
+          className
+        )}
+        role="region"
+        aria-label="Live camera feed and detection overlay"
+      >
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          onChange={handleFileSelected}
+          className="hidden"
+          aria-label="Upload an image for analysis"
         />
-        {!isLoaded && (
-          <div className="absolute inset-0 flex items-center justify-center bg-black/50 backdrop-blur-sm z-10">
-            <div className="text-center p-6">
-              <div className="mx-auto h-8 w-8 animate-spin rounded-full border-2 border-border-subtle border-t-surface-muted" aria-hidden="true" />
-              <p className="mt-3 text-body-sm text-text-muted">
-                {errorMessage || 'Initializing camera...'}
-              </p>
+
+        {uploadedPreview ? (
+          <img
+            src={uploadedPreview}
+            alt="Uploaded photo for assistive AI analysis"
+            className="h-full w-full object-contain"
+          />
+        ) : showFallbackCard ? (
+          <div className="flex max-w-md flex-col items-center rounded-2xl border-2 border-border-default bg-bg-card px-6 py-8 text-center shadow-plate">
+            <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-xl bg-cobalt text-cobalt-ink">
+              {isInsecureContext ? (
+                <ShieldAlert className="h-7 w-7" aria-hidden="true" />
+              ) : (
+                <CameraOff className="h-7 w-7" aria-hidden="true" />
+              )}
+            </div>
+            <h2 className="font-display text-lg font-extrabold text-text-primary">
+              {isInsecureContext ? 'HTTPS Required for Live Camera' : 'Camera Unavailable'}
+            </h2>
+            <p className="mt-2 text-sm leading-relaxed text-text-secondary">
+              {errorMessage || 'Allow camera permissions or upload a photo to analyze.'}
+            </p>
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="btn-primary"
+              >
+                <ImageUp className="h-4 w-4" aria-hidden="true" />
+                Upload Photo
+              </button>
+              <button type="button" onClick={requestPermission} className="btn-secondary">
+                <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                Retry Camera
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
+            <Webcam
+              key={`${retryKey}-${facingMode}`}
+              ref={webcamRef}
+              audio={false}
+              mirrored={mirrored}
+              videoConstraints={videoConstraints}
+              screenshotFormat="image/jpeg"
+              screenshotQuality={0.72}
+              onUserMedia={handleUserMedia}
+              onUserMediaError={handleUserMediaError}
+              className={cn(
+                'h-full w-full object-contain transition-opacity duration-300',
+                isLoaded ? 'opacity-100' : 'opacity-0'
+              )}
+            />
+            {!isLoaded && (
+              <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#15181E] text-white">
+                <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-cobalt text-signal">
+                  <Camera className="h-6 w-6 animate-pulse" aria-hidden="true" />
+                </div>
+                <p className="text-sm font-medium text-white/85">Requesting camera access…</p>
+              </div>
+            )}
+          </>
+        )}
+
+        <canvas
+          ref={overlayCanvasRef}
+          className="pointer-events-none absolute inset-0 z-10 h-full w-full"
+          aria-hidden="true"
+        />
+
+        {isPaused && !uploadedPreview && isLoaded && (
+          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-black/50">
+            <div className="rounded-lg border-2 border-[#111316] bg-signal px-5 py-2 font-display text-sm font-extrabold uppercase tracking-wider text-signal-ink">
+              Analysis Paused
             </div>
           </div>
         )}
+
+        {/* Camera Toolbar */}
+        <div className="absolute bottom-4 right-4 z-20 flex items-center gap-2">
+          {uploadedPreview ? (
+            <button
+              type="button"
+              onClick={() => {
+                setUploadedPreview(null)
+                setRetryKey((k) => k + 1)
+              }}
+              className="btn-signal min-h-[40px] px-3.5 py-1.5 text-xs"
+              aria-label="Close uploaded photo and return to live camera"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+              Back to Live
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex h-10 w-10 items-center justify-center rounded-lg border-2 border-border-strong bg-bg-card text-text-primary transition hover:bg-signal hover:text-signal-ink"
+                aria-label="Upload photo for analysis"
+                title="Upload photo"
+              >
+                <ImageUp className="h-4 w-4" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setMirrored((m) => !m)}
+                className={cn(
+                  'inline-flex h-10 w-10 items-center justify-center rounded-lg border-2 transition',
+                  mirrored
+                    ? 'border-[#111316] bg-signal text-signal-ink'
+                    : 'border-border-strong bg-bg-card text-text-primary hover:bg-bg-hover'
+                )}
+                aria-label={mirrored ? 'Disable mirror view' : 'Enable mirror view'}
+                title="Mirror camera"
+              >
+                <FlipHorizontal2 className="h-4 w-4" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setFacingMode((m) => (m === 'environment' ? 'user' : 'environment'))}
+                className="inline-flex h-10 w-10 items-center justify-center rounded-lg border-2 border-border-strong bg-bg-card text-text-primary transition hover:bg-bg-hover"
+                aria-label={`Switch to ${facingMode === 'environment' ? 'front' : 'rear'} camera`}
+                title="Switch camera"
+              >
+                <SwitchCamera className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </>
+          )}
+        </div>
       </div>
     )
   }

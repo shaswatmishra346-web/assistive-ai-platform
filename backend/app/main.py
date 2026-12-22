@@ -163,17 +163,32 @@ app.add_middleware(RequestIDMiddleware)
 logger.info("Request ID middleware enabled")
 
 # WebSocket CORS Middleware - must be added BEFORE CORSMiddleware to handle WebSocket upgrade
-app.add_middleware(
-    WebSocketCORSMiddleware,
-    allow_origins=[
+ws_allowed_origins = list(settings.allowed_origins)
+if settings.environment == "development":
+    for dev_origin in [
         "http://localhost:3000",
         "http://127.0.0.1:3000",
+        "http://localhost:3001",
+        "http://127.0.0.1:3001",
         "http://localhost:3002",
         "http://127.0.0.1:3002",
         "http://localhost:8000",
         "http://127.0.0.1:8000",
-    ],
-    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|(\d{1,3}\.){3}\d{1,3})(:\d+)?$",
+    ]:
+        if dev_origin not in ws_allowed_origins:
+            ws_allowed_origins.append(dev_origin)
+    tunnel_host = os.getenv("TUNNEL_HOST")
+    if tunnel_host:
+        ws_allowed_origins.extend([f"https://{tunnel_host}", f"http://{tunnel_host}"])
+
+app.add_middleware(
+    WebSocketCORSMiddleware,
+    allow_origins=ws_allowed_origins,
+    allow_origin_regex=(
+        r"^https?://(localhost|127\.0\.0\.1|(\d{1,3}\.){3}\d{1,3})(:\d+)?$"
+        if settings.environment == "development"
+        else None
+    ),
 )
 
 # CORS middleware for frontend communication
@@ -187,6 +202,8 @@ if settings.environment == "development":
     dev_origins = [
         "http://localhost:3000",
         "http://127.0.0.1:3000",
+        "http://localhost:3001",
+        "http://127.0.0.1:3001",
         "http://localhost:3002",
         "http://127.0.0.1:3002",
         "http://localhost:8000",
@@ -231,7 +248,7 @@ async def request_entity_too_large_handler(request: Request, exc):
 
 
 # Frame-accepting endpoints that need size validation
-FRAME_ENDPOINTS = {"/api/detect", "/api/ocr", "/api/describe", "/api/speak"}
+FRAME_ENDPOINTS = {"/api/detect", "/api/ocr", "/api/describe"}
 
 
 @app.middleware("http")
@@ -241,12 +258,20 @@ async def validate_frame_size(request: Request, call_next):
     if request.url.path in FRAME_ENDPOINTS:
         content_length = request.headers.get("content-length")
         max_allowed = get_max_frame_size_base64()
-        if content_length and int(content_length) > max_allowed:
-            max_kb = settings.max_frame_size_bytes // 1024
-            return JSONResponse(
-                status_code=413,
-                content={"detail": f"Request too large. Maximum frame size is {max_kb}KB."}
-            )
+        if content_length:
+            try:
+                content_length_int = int(content_length)
+            except ValueError:
+                return JSONResponse(
+                    status_code=400,
+                    content={"detail": "Invalid Content-Length header."}
+                )
+            if content_length_int > max_allowed:
+                max_kb = settings.max_frame_size_bytes // 1024
+                return JSONResponse(
+                    status_code=413,
+                    content={"detail": f"Request too large. Maximum frame size is {max_kb}KB."}
+                )
     return await call_next(request)
 
 
@@ -393,10 +418,10 @@ async def root():
         "endpoints": {
             "health": "/health",
             "metrics": "/metrics",
-            "detect": "/detect",
-            "ocr": "/ocr",
-            "describe": "/describe",
-            "tts": "/speak",
+            "detect": "/api/detect",
+            "ocr": "/api/ocr",
+            "describe": "/api/describe",
+            "tts": "/api/speak",
             "websocket": "/ws/{client_id}"
         }
     }
@@ -405,7 +430,7 @@ async def root():
 @app.get("/metrics")
 async def metrics():
     """Prometheus metrics endpoint."""
-    return await metrics_endpoint()
+    return metrics_endpoint()
 
 
 # Include routers

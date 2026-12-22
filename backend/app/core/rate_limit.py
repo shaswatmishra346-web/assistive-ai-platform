@@ -4,7 +4,8 @@ Token bucket algorithm for request rate limiting with Redis backend.
 """
 import time
 
-from fastapi import HTTPException, Request, status
+from fastapi import Request, status
+from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from .config import get_settings
@@ -79,11 +80,12 @@ class RateLimiter:
     def _get_redis_key(self, identifier: str) -> str:
         return f"ratelimit:{identifier}"
 
-    def _refill_tokens(self, last_refill: float, tokens: int) -> tuple[float, int]:
-        """Refill tokens based on elapsed time."""
+    def _refill_tokens(self, last_refill: float, tokens: float) -> tuple[float, float]:
+        """Refill tokens based on elapsed time without discarding fractional refill."""
         now = time.time()
-        elapsed = now - last_refill
-        new_tokens = min(self.burst, tokens + int(elapsed * self.requests_per_window / self.window_seconds))
+        elapsed = max(0.0, now - last_refill)
+        refill_amount = elapsed * self.requests_per_window / self.window_seconds
+        new_tokens = min(float(self.burst), float(tokens) + refill_amount)
         return now, new_tokens
 
     async def check_rate_limit(self, identifier: str, cost: int = 1) -> tuple[bool, dict[str, int]]:
@@ -200,9 +202,9 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         allowed, headers = await rate_limiter.check_rate_limit(identifier)
 
         if not allowed:
-            raise HTTPException(
+            return JSONResponse(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Rate limit exceeded",
+                content={"detail": "Rate limit exceeded"},
                 headers=headers,
             )
 

@@ -151,7 +151,7 @@ class VLMService:
             model_type = _get_vlm_model_type_from_config()
 
         self.model_type = model_type
-        self.config = VLM_MODEL_CONFIGS[model_type]
+        self.config = VLM_MODEL_CONFIGS[model_type].copy()
 
         # If no model_name provided and this is the default model type from config,
         # use the model name from config
@@ -183,6 +183,8 @@ class VLMService:
         self._model = None
         self._processor = None
         self._model_loaded = False
+        self._last_load_failure: float | None = None
+        self._load_retry_cooldown = 60.0  # Seconds before retrying a failed model load
         self._device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self._load_in_8bit = load_in_8bit
         self._load_in_4bit = load_in_4bit
@@ -204,6 +206,11 @@ class VLMService:
         """Lazy-load the Vision-Language Model with local path support, network fallback, and timeout"""
         if self._model_loaded:
             return
+
+        # Respect cooldown after failed load so offline/broken environments don't stall every frame
+        if self._last_load_failure is not None:
+            if time.time() - self._last_load_failure < self._load_retry_cooldown:
+                return
 
         # Get timeout from config
         try:
@@ -312,10 +319,12 @@ class VLMService:
         except concurrent.futures.TimeoutError:
             logger.error(f"VLM model loading timed out after {load_timeout} seconds")
             self._model_loaded = False
+            self._last_load_failure = time.time()
             logger.warning("VLM model unavailable (timeout), will use fallback descriptions")
         except Exception as e:
             logger.error(f"Failed to load VLM model ({self.model_type.value}): {e}")
             self._model_loaded = False
+            self._last_load_failure = time.time()
             # Don't raise - allow fallback to template/static descriptions
             logger.warning("VLM model unavailable, will use fallback descriptions")
 
