@@ -7,7 +7,7 @@ on:
     branches: [main, develop]
 
 env:
-  PYTHON_VERSION: '3.11'
+  PYTHON_VERSION: '3.12'
   NODE_VERSION: '20'
 
 jobs:
@@ -50,6 +50,9 @@ jobs:
           mypy app/ --ignore-missing-imports
 
       - name: Run tests
+        env:
+          SECRET_KEY: ci-test-secret-key-at-least-32-characters-long-0123456789abcdef
+          ENVIRONMENT: development
         run: |
           pip install pytest-timeout
           pytest tests/ -v --tb=short --timeout=60
