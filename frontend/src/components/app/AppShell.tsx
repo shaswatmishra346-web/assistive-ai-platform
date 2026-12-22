@@ -7,6 +7,7 @@ import {
   EyeOff,
   FileText,
   Layers,
+  Mic,
   ScanEye,
   SlidersHorizontal,
   Sparkles,
@@ -24,6 +25,7 @@ import { Button } from '@/components/ui/Button'
 import { Switch } from '@/components/ui/Switch'
 import { Slider } from '@/components/ui/Slider'
 import { cn } from '@/lib/utils'
+import type { SpeechLang } from '@/lib/speechLocale'
 import type { Detection, EmergencyAlert, OCRResult } from '@/lib/types'
 
 export interface AppShellProps {
@@ -48,16 +50,28 @@ export interface AppShellProps {
   onReadText: () => void
   onTogglePause: () => void
   onToggleMute: () => void
+  onToggleVoice: () => void
   onToggleAutoDescribe: () => void
   onToggleHighContrast: () => void
+  onToggleHaptics: () => void
   // eslint-disable-next-line no-unused-vars
   onSpeechRateChange: (_rate: number) => void
   // eslint-disable-next-line no-unused-vars
   onSpeechVolumeChange: (_volume: number) => void
   // eslint-disable-next-line no-unused-vars
+  onSpeechLangChange: (_lang: SpeechLang) => void
+  // eslint-disable-next-line no-unused-vars
   onAnalyzeImage: (_base64: string, _previewUrl: string) => void
   autoDescribe: boolean
   highContrast: boolean
+  hapticsEnabled: boolean
+  hapticsSupported: boolean
+  isVoiceListening: boolean
+  voiceSupported: boolean
+  voiceLastCommand: string
+  voiceError?: string
+  suppressedUpdates: number
+  speechLang: SpeechLang
   speechRate: number
   speechVolume: number
   offlineMode: boolean
@@ -76,6 +90,7 @@ const SHORTCUTS = [
   { key: 'R', desc: 'Read all recognized OCR text' },
   { key: 'Space', desc: 'Pause / resume live camera stream' },
   { key: 'M', desc: 'Mute / unmute speech output' },
+  { key: 'V', desc: 'Toggle hands-free voice commands' },
   { key: 'H', desc: 'Toggle AAA high-contrast mode' },
   { key: 'Esc', desc: 'Stop speaking or close dialog' },
 ]
@@ -101,13 +116,24 @@ export function AppShell({
   onReadText,
   onTogglePause,
   onToggleMute,
+  onToggleVoice,
   onToggleAutoDescribe,
   onToggleHighContrast,
+  onToggleHaptics,
   onSpeechRateChange,
   onSpeechVolumeChange,
+  onSpeechLangChange,
   onAnalyzeImage,
   autoDescribe,
   highContrast,
+  hapticsEnabled,
+  hapticsSupported,
+  isVoiceListening,
+  voiceSupported,
+  voiceLastCommand,
+  voiceError,
+  suppressedUpdates,
+  speechLang,
   speechRate,
   speechVolume,
   offlineMode,
@@ -168,10 +194,13 @@ export function AppShell({
         detectionCount={detections.length}
         ocrCount={ocrResults.length}
         isMuted={isMuted}
+        isVoiceListening={isVoiceListening}
+        voiceSupported={voiceSupported}
         highContrast={highContrast}
         error={offlineMode ? undefined : error}
         onTogglePause={onTogglePause}
         onToggleMute={onToggleMute}
+        onToggleVoice={onToggleVoice}
         onToggleHighContrast={onToggleHighContrast}
         onOpenShortcuts={() => setShowShortcuts(true)}
       />
@@ -306,6 +335,32 @@ export function AppShell({
             </button>
           </div>
 
+          {/* Live Voice Commands Feedback Strip */}
+          {(isVoiceListening || voiceError) && (
+            <div
+              className={cn(
+                'flex items-center justify-between gap-2 border-b-2 px-4 py-2 text-xs font-bold',
+                voiceError
+                  ? 'border-status-danger bg-status-danger-bg text-status-danger'
+                  : 'border-[#111316] bg-signal-soft text-signal-ink'
+              )}
+              role="status"
+              aria-live="polite"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <Mic className={cn('h-3.5 w-3.5 shrink-0', isVoiceListening && 'animate-signal-pulse')} aria-hidden="true" />
+                <span className="truncate">
+                  {voiceError
+                    ? voiceError
+                    : voiceLastCommand
+                      ? `Command: ${voiceLastCommand} — listening…`
+                      : 'Listening — say "Describe", "Objects", "Read", "Pause", or "Stop"'}
+                </span>
+              </div>
+              <span className="shrink-0 font-mono text-[10px] opacity-75">V</span>
+            </div>
+          )}
+
           {showSpeechSettings && (
             <div className="space-y-3 border-b-2 border-border-subtle bg-bg-tertiary px-4 py-3.5">
               <Switch
@@ -314,6 +369,54 @@ export function AppShell({
                 label="Auto-describe new scenes"
                 description="Automatically speak when the scene description updates"
               />
+              <Switch
+                checked={hapticsEnabled}
+                onCheckedChange={onToggleHaptics}
+                disabled={!hapticsSupported}
+                label="Haptic proximity alerts"
+                description={
+                  hapticsSupported
+                    ? 'Vibrate faster as hazards move under 1.5 m (for noisy streets)'
+                    : 'Supported on Android / mobile browsers with vibration hardware'
+                }
+              />
+              <div className="flex items-center justify-between gap-3 pt-1">
+                <div>
+                  <span className="block text-xs font-bold text-text-primary">
+                    Speech &amp; Voice Language
+                  </span>
+                  <span className="block text-[11px] text-text-secondary">
+                    Applies to announcements &amp; voice commands
+                  </span>
+                </div>
+                <div
+                  className="inline-flex rounded-lg border border-border-default bg-bg-secondary p-0.5"
+                  role="group"
+                  aria-label="Speech language"
+                >
+                  {(
+                    [
+                      { id: 'en', label: 'EN' },
+                      { id: 'hi', label: 'हिंदी' },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => onSpeechLangChange(item.id)}
+                      aria-pressed={speechLang === item.id}
+                      className={cn(
+                        'rounded-md px-3 py-1 text-xs font-bold transition',
+                        speechLang === item.id
+                          ? 'bg-cobalt text-cobalt-ink'
+                          : 'text-text-secondary hover:text-text-primary'
+                      )}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <div className="grid grid-cols-2 gap-4 pt-1">
                 <Slider
                   label="Speech Rate"
@@ -336,6 +439,10 @@ export function AppShell({
                   onValueChange={([v]) => onSpeechVolumeChange(v)}
                 />
               </div>
+              <p className="rounded-lg border border-border-default bg-bg-card px-3 py-1.5 font-mono text-[11px] text-text-secondary">
+                Anti-spam filter: <strong className="text-cobalt">{suppressedUpdates}</strong> duplicate{' '}
+                {suppressedUpdates === 1 ? 'caption' : 'captions'} suppressed
+              </p>
             </div>
           )}
 

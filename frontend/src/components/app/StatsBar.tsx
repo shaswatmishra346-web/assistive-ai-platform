@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { Contrast, Keyboard, Pause, Play, Volume2, VolumeX } from 'lucide-react'
+import { Contrast, Keyboard, Mic, MicOff, Pause, Play, Volume2, VolumeX } from 'lucide-react'
 import { BrandMark } from '@/components/BrandMark'
 import { cn } from '@/lib/utils'
 
@@ -14,10 +14,13 @@ export interface StatsBarProps {
   detectionCount: number
   ocrCount: number
   isMuted?: boolean
+  isVoiceListening?: boolean
+  voiceSupported?: boolean
   highContrast?: boolean
   error?: string
   onTogglePause?: () => void
   onToggleMute?: () => void
+  onToggleVoice?: () => void
   onToggleHighContrast?: () => void
   onOpenShortcuts?: () => void
   className?: string
@@ -32,10 +35,13 @@ export function StatsBar({
   detectionCount,
   ocrCount,
   isMuted = false,
+  isVoiceListening = false,
+  voiceSupported = false,
   highContrast = false,
   error,
   onTogglePause,
   onToggleMute,
+  onToggleVoice,
   onToggleHighContrast,
   onOpenShortcuts,
   className,
@@ -151,6 +157,29 @@ export function StatsBar({
                   <Pause className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
                 <span className="hidden sm:inline">{isPaused ? 'Resume' : 'Pause'}</span>
+              </button>
+            )}
+
+            {onToggleVoice && voiceSupported && (
+              <button
+                type="button"
+                onClick={onToggleVoice}
+                className={cn(
+                  'inline-flex h-10 items-center gap-1.5 rounded-lg border px-3 text-xs font-bold transition',
+                  isVoiceListening
+                    ? 'border-[#111316] bg-signal text-signal-ink'
+                    : 'border-white/30 bg-white/10 text-cobalt-ink hover:bg-white/20'
+                )}
+                aria-label={isVoiceListening ? 'Stop voice commands' : 'Start voice commands'}
+                aria-pressed={isVoiceListening}
+                title={isVoiceListening ? 'Voice Commands On (V)' : 'Voice Commands (V)'}
+              >
+                {isVoiceListening ? (
+                  <Mic className="h-3.5 w-3.5 animate-signal-pulse" aria-hidden="true" />
+                ) : (
+                  <MicOff className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span className="hidden sm:inline">{isVoiceListening ? 'Listening' : 'Voice'}</span>
               </button>
             )}
 

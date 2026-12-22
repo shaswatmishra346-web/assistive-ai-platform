@@ -4,6 +4,16 @@ import Head from 'next/head'
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { AppShell } from '@/components/app/AppShell'
 import type { CameraViewRef } from '@/components/app/CameraView'
+import { useHapticFeedback } from '@/hooks/useHapticFeedback'
+import { useVoiceCommands } from '@/hooks/useVoiceCommands'
+import { shouldSpeakSceneChange } from '@/lib/changeDetection'
+import {
+  formatObjectAnnouncement,
+  getBcp47Locale,
+  getLocalizedPhrase,
+  pickVoiceForLang,
+  type SpeechLang,
+} from '@/lib/speechLocale'
 import type { Detection, EmergencyAlert, OCRResult, WSMessage } from '@/lib/types'
 
 const MAX_FRAME_BASE64_LENGTH = 680_000 // ~500KB decoded JPEG limit matching backend
@@ -67,17 +77,28 @@ export default function AssistiveApp() {
   const [isMuted, setIsMuted] = useState(false)
   const [autoDescribe, setAutoDescribe] = useState(false)
   const [highContrast, setHighContrast] = useState(false)
+  const [speechLang, setSpeechLang] = useState<SpeechLang>('en')
   const [speechRate, setSpeechRate] = useState(1.1)
   const [speechVolume, setSpeechVolume] = useState(1.0)
   const [offlineMode, setOfflineMode] = useState(false)
   const [vlmSource, setVlmSource] = useState('unknown')
   const [vlmFallback, setVlmFallback] = useState(false)
   const [emergencyAlerts, setEmergencyAlerts] = useState<EmergencyAlert[]>([])
+  const [suppressedUpdates, setSuppressedUpdates] = useState(0)
+
+  const {
+    isSupported: hapticsSupported,
+    isEnabled: hapticsEnabled,
+    toggle: toggleHaptics,
+    vibrateHazard,
+    vibrateAck,
+  } = useHapticFeedback()
 
   // Refs for latest state inside stable WebSocket callbacks (prevents reconnect loops!)
   const autoDescribeRef = useRef(autoDescribe)
   const isMutedRef = useRef(isMuted)
   const isPausedRef = useRef(isPaused)
+  const speechLangRef = useRef<SpeechLang>(speechLang)
   const speechRateRef = useRef(speechRate)
   const speechVolumeRef = useRef(speechVolume)
   const detectionsRef = useRef(detections)
@@ -92,6 +113,9 @@ export default function AssistiveApp() {
   useEffect(() => {
     isPausedRef.current = isPaused
   }, [isPaused])
+  useEffect(() => {
+    speechLangRef.current = speechLang
+  }, [speechLang])
   useEffect(() => {
     speechRateRef.current = speechRate
   }, [speechRate])
@@ -110,12 +134,14 @@ export default function AssistiveApp() {
     clientIdRef.current = 'client_' + Math.random().toString(36).slice(2, 11)
     const savedAuto = localStorage.getItem('autoDescribe')
     const savedContrast = localStorage.getItem('highContrast')
+    const savedLang = localStorage.getItem('speechLang')
     const savedRate = localStorage.getItem('speechRate')
     const savedVolume = localStorage.getItem('speechVolume')
     const savedMuted = localStorage.getItem('isMuted')
 
     if (savedAuto !== null) setAutoDescribe(savedAuto === 'true')
     if (savedMuted !== null) setIsMuted(savedMuted === 'true')
+    if (savedLang === 'en' || savedLang === 'hi') setSpeechLang(savedLang)
     if (savedRate !== null) {
       const parsed = parseFloat(savedRate)
       if (!Number.isNaN(parsed)) setSpeechRate(Math.min(1.8, Math.max(0.7, parsed)))
@@ -151,6 +177,10 @@ export default function AssistiveApp() {
     }
 
     const utterance = new SpeechSynthesisUtterance(text)
+    const activeLang = speechLangRef.current
+    utterance.lang = getBcp47Locale(activeLang)
+    const matchedVoice = pickVoiceForLang(activeLang)
+    if (matchedVoice) utterance.voice = matchedVoice
     utterance.rate = isEmergency ? Math.min(1.4, speechRateRef.current + 0.15) : speechRateRef.current
     utterance.volume = isEmergency ? 1.0 : speechVolumeRef.current
     utterance.pitch = isEmergency ? 1.08 : 1.0
@@ -249,17 +279,20 @@ export default function AssistiveApp() {
 
         if (data.scene_description) {
           setSceneDescription(data.scene_description)
-          if (
-            autoDescribeRef.current &&
-            data.scene_description !== lastSpokenDescriptionRef.current
-          ) {
-            lastSpokenDescriptionRef.current = data.scene_description
-            speakText(data.scene_description)
+          if (autoDescribeRef.current) {
+            if (shouldSpeakSceneChange(lastSpokenDescriptionRef.current, data.scene_description)) {
+              lastSpokenDescriptionRef.current = data.scene_description
+              speakText(data.scene_description)
+            } else {
+              setSuppressedUpdates((c) => c + 1)
+            }
           }
         }
 
         if (data.emergency_alerts && data.emergency_alerts.length > 0) {
           setEmergencyAlerts(data.emergency_alerts)
+          const nearest = Math.min(...data.emergency_alerts.map((a) => a.distance))
+          vibrateHazard(nearest)
           const now = Date.now()
           for (const alert of data.emergency_alerts) {
             const alertKey = `${alert.type}_${alert.label}_${alert.direction}`
@@ -281,7 +314,7 @@ export default function AssistiveApp() {
         console.error('Failed to parse WebSocket message:', err)
       }
     },
-    [speakText]
+    [speakText, vibrateHazard]
   )
 
   // Stable single WebSocket lifecycle with clean unmount cancellation
@@ -355,6 +388,7 @@ export default function AssistiveApp() {
   }, [isConnected, isPaused, captureAndSend])
 
   const handleDescribeScene = useCallback(() => {
+    vibrateAck()
     setIsLoading(true)
     const sent = captureAndSend(true)
     if (!sent) {
@@ -370,7 +404,7 @@ export default function AssistiveApp() {
         )
       }
     }
-  }, [captureAndSend, isConnected, sceneDescription, speakText])
+  }, [captureAndSend, isConnected, sceneDescription, speakText, vibrateAck])
 
   const handleAnalyzeImage = useCallback(
     async (base64: string) => {
@@ -407,21 +441,23 @@ export default function AssistiveApp() {
 
   const handleAnnounceObjects = useCallback(() => {
     const items = detectionsRef.current
+    const lang = speechLangRef.current
     const text =
       items.length > 0
         ? items
             .slice(0, 6)
             .sort((a, b) => a.distance - b.distance)
-            .map((d) => `${d.label} at ${d.distance.toFixed(1)} meters, ${d.direction}`)
+            .map((d) => formatObjectAnnouncement(d.label, d.distance, d.direction, lang))
             .join('. ')
-        : 'No objects detected'
+        : getLocalizedPhrase('noObjects', lang)
     speakText(text)
   }, [speakText])
 
   const handleReadText = useCallback(() => {
     const items = ocrResultsRef.current
+    const lang = speechLangRef.current
     const text =
-      items.length > 0 ? items.map((o) => o.text).join('. ') : 'No text detected'
+      items.length > 0 ? items.map((o) => o.text).join('. ') : getLocalizedPhrase('noText', lang)
     speakText(text)
   }, [speakText])
 
@@ -461,6 +497,39 @@ export default function AssistiveApp() {
     localStorage.setItem('speechVolume', String(vol))
   }, [])
 
+  const handleSpeechLangChange = useCallback(
+    (lang: SpeechLang) => {
+      setSpeechLang(lang)
+      speechLangRef.current = lang
+      localStorage.setItem('speechLang', lang)
+      speakText(getLocalizedPhrase(lang === 'hi' ? 'switchedHi' : 'switchedEn', lang))
+    },
+    [speakText]
+  )
+
+  const voice = useVoiceCommands(
+    {
+      onDescribeScene: handleDescribeScene,
+      onAnnounceObjects: handleAnnounceObjects,
+      onReadText: handleReadText,
+      onPause: () => setIsPaused(true),
+      onResume: () => setIsPaused(false),
+      onMute: () => {
+        setIsMuted(true)
+        localStorage.setItem('isMuted', 'true')
+        stopSpeaking()
+      },
+      onUnmute: () => {
+        setIsMuted(false)
+        localStorage.setItem('isMuted', 'false')
+      },
+      onToggleHighContrast: handleToggleHighContrast,
+      onStopSpeaking: stopSpeaking,
+    },
+    isSpeaking,
+    speechLang
+  )
+
   // Keyboard-first accessibility shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -485,6 +554,10 @@ export default function AssistiveApp() {
           e.preventDefault()
           handleToggleMute()
           break
+        case 'v':
+          e.preventDefault()
+          voice.toggle()
+          break
         case 'h':
           e.preventDefault()
           handleToggleHighContrast()
@@ -508,6 +581,7 @@ export default function AssistiveApp() {
     handleToggleMute,
     handleToggleHighContrast,
     stopSpeaking,
+    voice,
   ])
 
   return (
@@ -536,13 +610,24 @@ export default function AssistiveApp() {
         onReadText={handleReadText}
         onTogglePause={() => setIsPaused((p) => !p)}
         onToggleMute={handleToggleMute}
+        onToggleVoice={voice.toggle}
         onToggleAutoDescribe={handleToggleAutoDescribe}
         onToggleHighContrast={handleToggleHighContrast}
+        onToggleHaptics={toggleHaptics}
         onSpeechRateChange={handleSpeechRateChange}
         onSpeechVolumeChange={handleSpeechVolumeChange}
+        onSpeechLangChange={handleSpeechLangChange}
         onAnalyzeImage={handleAnalyzeImage}
         autoDescribe={autoDescribe}
         highContrast={highContrast}
+        hapticsEnabled={hapticsEnabled}
+        hapticsSupported={hapticsSupported}
+        isVoiceListening={voice.isListening}
+        voiceSupported={voice.isSupported}
+        voiceLastCommand={voice.lastCommand}
+        voiceError={voice.error}
+        suppressedUpdates={suppressedUpdates}
+        speechLang={speechLang}
         speechRate={speechRate}
         speechVolume={speechVolume}
         offlineMode={offlineMode}
