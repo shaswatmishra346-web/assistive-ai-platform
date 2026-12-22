@@ -45,8 +45,8 @@ Frontend (Next.js 14) ←→ WebSocket ←→ Backend (FastAPI)
 ### Docker (easiest)
 
 ```bash
-git clone https://github.com/shaswatmishra346-web/visually-impaired-ai-assistant.git
-cd visually-impaired-ai-assistant
+git clone https://github.com/shaswatmishra346-web/assistive-ai-platform.git
+cd assistive-ai-platform
 
 # REQUIRED: generate a secret key
 cp backend/.env.example backend/.env

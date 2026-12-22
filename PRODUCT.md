@@ -41,7 +41,7 @@ Combines real-time YOLOv8n (ONNX) object detection, EasyOCR with text post-corre
 
 - Working local backend & test suite: `C:\Users\shasw\assistive-ai-platform\backend` (133 passing unit tests).
 - Test images in repo root: `test_valid.jpg`, `test_image.jpg`.
-- Repository URL: `https://github.com/shaswatmishra346-web/visually-impaired-ai-assistant`.
+- Repository URL: `https://github.com/shaswatmishra346-web/assistive-ai-platform`.
 - No customer testimonials, commercial pricing, or benchmark claims beyond the documented architecture — never fabricate them.
 
 ## Product Principles

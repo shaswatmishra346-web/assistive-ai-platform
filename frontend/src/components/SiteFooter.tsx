@@ -1,7 +1,7 @@
 import Link from 'next/link'
 import { BrandMark } from '@/components/BrandMark'
 
-const REPO_URL = 'https://github.com/shaswatmishra346-web/visually-impaired-ai-assistant'
+const REPO_URL = 'https://github.com/shaswatmishra346-web/assistive-ai-platform'
 
 export function SiteFooter() {
   return (
