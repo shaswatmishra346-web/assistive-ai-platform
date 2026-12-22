@@ -208,9 +208,11 @@ class VLMService:
             return
 
         # Respect cooldown after failed load so offline/broken environments don't stall every frame
-        if self._last_load_failure is not None:
-            if time.time() - self._last_load_failure < self._load_retry_cooldown:
-                return
+        if (
+            self._last_load_failure is not None
+            and time.time() - self._last_load_failure < self._load_retry_cooldown
+        ):
+            return
 
         # Get timeout from config
         try:
@@ -486,9 +488,12 @@ class VLMService:
             }
             # Add pad_token_id only for LLaVA-style models (decoder-only/causal LM)
             # BLIP is encoder-decoder and doesn't need pad_token_id for generation
-            if self.model_type != VLMModelType.BLIP:
-                if hasattr(self._processor, 'tokenizer') and self._processor.tokenizer is not None:
-                    generate_kwargs["pad_token_id"] = self._processor.tokenizer.eos_token_id
+            if (
+                self.model_type != VLMModelType.BLIP
+                and hasattr(self._processor, 'tokenizer')
+                and self._processor.tokenizer is not None
+            ):
+                generate_kwargs["pad_token_id"] = self._processor.tokenizer.eos_token_id
 
             outputs = self._model.generate(**inputs, **generate_kwargs)
 
@@ -702,7 +707,6 @@ def reset_vlm_service(model_type: VLMModelType | None = None) -> None:
     Args:
         model_type: Specific model type to reset, or None to reset all.
     """
-    global _vlm_services
     with _vlm_services_lock:
         if model_type is None:
             _vlm_services.clear()

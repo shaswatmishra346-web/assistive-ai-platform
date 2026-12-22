@@ -3,20 +3,21 @@ Prometheus Metrics for Assistive AI Platform
 Provides /metrics endpoint for monitoring and alerting
 """
 import time
+from collections.abc import Callable
 from functools import wraps
-from typing import Callable, Any
+from typing import Any
 
-from prometheus_client import (
-    Counter,
-    Histogram,
-    Gauge,
-    Info,
-    generate_latest,
-    CONTENT_TYPE_LATEST,
-    CollectorRegistry,
-)
 from fastapi import Response
 from fastapi.responses import PlainTextResponse
+from prometheus_client import (
+    CONTENT_TYPE_LATEST,
+    CollectorRegistry,
+    Counter,
+    Gauge,
+    Histogram,
+    Info,
+    generate_latest,
+)
 
 # Custom registry to avoid conflicts
 registry = CollectorRegistry()
@@ -311,7 +312,7 @@ def timed_inference(service: str, operation: str):
                 result = func(*args, **kwargs)
                 record_inference(service, operation, time.time() - start, "success")
                 return result
-            except Exception as e:
+            except Exception:
                 record_inference(service, operation, time.time() - start, "error")
                 raise
 
@@ -322,7 +323,7 @@ def timed_inference(service: str, operation: str):
                 result = await func(*args, **kwargs)
                 record_inference(service, operation, time.time() - start, "success")
                 return result
-            except Exception as e:
+            except Exception:
                 record_inference(service, operation, time.time() - start, "error")
                 raise
 

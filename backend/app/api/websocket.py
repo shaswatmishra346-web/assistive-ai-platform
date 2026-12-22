@@ -352,7 +352,7 @@ async def websocket_endpoint(
                     break
 
                 try:
-                    frame_b64, receive_time, force_describe = frame_data
+                    frame_b64, _receive_time, force_describe = frame_data
                     process_start = time.perf_counter()
 
                     # Decode base64 image
@@ -391,18 +391,10 @@ async def websocket_endpoint(
                     image_height, image_width = img.shape[:2]
 
                     # Run object detection and OCR in parallel on INFERENCE_EXECUTOR
-                    async def _run_detection():
-                        return await loop.run_in_executor(
-                            INFERENCE_EXECUTOR, detection_service.detect_objects, img
-                        )
-
-                    async def _run_ocr():
-                        return await loop.run_in_executor(
-                            INFERENCE_EXECUTOR, ocr_service.recognize_text, img
-                        )
-
                     det_outcome, ocr_outcome = await asyncio.gather(
-                        _run_detection(), _run_ocr(), return_exceptions=True
+                        loop.run_in_executor(INFERENCE_EXECUTOR, detection_service.detect_objects, img),
+                        loop.run_in_executor(INFERENCE_EXECUTOR, ocr_service.recognize_text, img),
+                        return_exceptions=True,
                     )
 
                     if isinstance(det_outcome, Exception):
@@ -572,7 +564,7 @@ async def websocket_endpoint(
                     frame_queue.put((frame_b64, time.time(), force_describe)),
                     timeout=0.1
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 queue_full_count += 1
                 if queue_full_count % 10 == 1:  # Log every 10th drop
                     logger.warning(f"Frame queue full, dropping frame (count: {queue_full_count})")

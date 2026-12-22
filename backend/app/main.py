@@ -10,21 +10,20 @@ import logging
 import os
 import re
 from contextlib import asynccontextmanager
-from typing import Callable
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from .api import inference, ocr, tts, vlm, websocket
-from .api.websocket import INFERENCE_EXECUTOR
+from .api import inference, ocr, tts, vlm
+from .api.websocket import INFERENCE_EXECUTOR, websocket_endpoint
 from .core.auth import token_manager
 from .core.config import get_settings
+from .core.metrics import init_app_info, metrics_endpoint
 from .core.rate_limit import RateLimitMiddleware
 from .core.request_id import RequestIDMiddleware
 from .core.structured_logging import setup_structured_logging
 from .core.validation import get_max_frame_size_base64
-from .core.metrics import metrics_endpoint, init_app_info
 from .services.object_detection_service import get_object_detection_service
 from .services.vlm_service import get_vlm_service
 
@@ -41,9 +40,7 @@ class WebSocketCORSMiddleware:
     def is_origin_allowed(self, origin: str) -> bool:
         if origin in self.allow_origins:
             return True
-        if self.allow_origin_regex and self.allow_origin_regex.match(origin):
-            return True
-        return False
+        return bool(self.allow_origin_regex and self.allow_origin_regex.match(origin))
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send):
         if scope["type"] == "websocket":
@@ -438,7 +435,6 @@ app.include_router(inference.router, prefix="/api", tags=["inference"])
 app.include_router(ocr.router, prefix="/api", tags=["ocr"])
 app.include_router(vlm.router, prefix="/api", tags=["vlm"])
 app.include_router(tts.router, prefix="/api", tags=["tts"])
-from .api.websocket import websocket_endpoint
 app.router.websocket("/ws/{client_id}")(websocket_endpoint)
 
 # Test WebSocket route added directly
