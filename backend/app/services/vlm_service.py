@@ -249,9 +249,9 @@ class VLMService:
                 logger.warning(f"Failed to load processor from HF, trying local cache: {e}")
                 self._processor = AutoProcessor.from_pretrained(model_name, local_files_only=True)
 
-            # Configure model loading
+            # Configure model loading (use `dtype` on newer transformers to avoid deprecation warning)
             model_kwargs = {
-                "torch_dtype": torch.float16 if self._device == "cuda" else torch.float32,
+                "dtype": torch.float16 if self._device == "cuda" else torch.float32,
                 "low_cpu_mem_usage": True,
             }
 

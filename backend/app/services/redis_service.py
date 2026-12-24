@@ -75,8 +75,8 @@ class RedisService:
                     db=self.db,
                     password=self.password,
                     decode_responses=True,
-                    socket_connect_timeout=5,
-                    socket_timeout=5,
+                    socket_connect_timeout=1.5,
+                    socket_timeout=2,
                     retry_on_timeout=True,
                     max_connections=self.pool_size,
                     health_check_interval=30

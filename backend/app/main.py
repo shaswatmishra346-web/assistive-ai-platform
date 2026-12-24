@@ -11,7 +11,7 @@ import os
 import re
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -378,9 +378,15 @@ async def health_check():
         }
         overall_healthy = False
 
-    # Check Redis Connection
+    # Check Redis Connection (using configured settings)
     try:
-        redis_service = get_redis_service()
+        redis_service = get_redis_service(
+            host=settings.redis_host,
+            port=settings.redis_port,
+            db=settings.redis_db,
+            password=settings.redis_password or None,
+            default_ttl=settings.redis_default_ttl,
+        )
         redis_healthy = redis_service.is_connected
         if redis_healthy:
             redis_healthy = redis_service.ping()
@@ -428,6 +434,12 @@ async def root():
 async def metrics():
     """Prometheus metrics endpoint."""
     return metrics_endpoint()
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+async def favicon():
+    """Avoid 404 noise when visiting backend root in a browser."""
+    return Response(status_code=204)
 
 
 # Include routers

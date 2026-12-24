@@ -298,10 +298,13 @@ async def websocket_endpoint(
     # Performance metrics tracking (real FPS & latency sent to client)
     frame_latencies: list[float] = []
     last_response_time: float | None = None
+    last_ocr_time: float = 0.0
+    last_ocr_results: list[dict] = []
     last_vlm_time: float = 0.0
     last_scene_description: str = ""
     last_vlm_source: str = "unknown"
     last_vlm_fallback: bool = False
+    ocr_min_interval_sec = 1.2  # Keep YOLO fast; OCR runs periodically or on force_describe
     vlm_min_interval_sec = 2.0  # Throttle heavy VLM calls unless force_describe=True
 
     # Serialize WebSocket sends across heartbeat, processor, and receive loop
@@ -333,176 +336,196 @@ async def websocket_endpoint(
     # Start heartbeat task
     heartbeat_task = asyncio.create_task(heartbeat_sender())
 
-    # Backpressure handling: bounded frame queue
-    # Max 5 frames queued to handle brief processing spikes without dropping frames
-    frame_queue: asyncio.Queue = asyncio.Queue(maxsize=5)
-    queue_full_count = 0
+    # Latest-frame-wins buffer: prevents stale frame lag on CPU/slow links
+    pending_frame: tuple[str, float, bool] | None = None
+    frame_ready = asyncio.Event()
+    stop_processor = False
 
     async def frame_processor():
-        """Background task to process frames from queue using thread pool."""
-        nonlocal offline_mode, consecutive_failures
-        nonlocal last_response_time, last_vlm_time
+        """Background task to process the latest frame using thread pool."""
+        nonlocal offline_mode, consecutive_failures, pending_frame
+        nonlocal last_response_time, last_ocr_time, last_ocr_results, last_vlm_time
         nonlocal last_scene_description, last_vlm_source, last_vlm_fallback
         loop = asyncio.get_running_loop()
 
         while True:
             try:
-                # Get frame from queue (waits if empty)
-                frame_data = await frame_queue.get()
-                if frame_data is None:  # Shutdown signal
-                    frame_queue.task_done()
+                await frame_ready.wait()
+                frame_ready.clear()
+
+                if stop_processor and pending_frame is None:
                     break
 
+                frame_data = pending_frame
+                pending_frame = None
+                if frame_data is None:
+                    continue
+
+                frame_b64, _receive_time, force_describe = frame_data
+                process_start = time.perf_counter()
+
+                # Decode base64 image
                 try:
-                    frame_b64, _receive_time, force_describe = frame_data
-                    process_start = time.perf_counter()
+                    img_data = base64.b64decode(frame_b64)
 
-                    # Decode base64 image
-                    try:
-                        img_data = base64.b64decode(frame_b64)
-
-                        max_frame_size = settings.max_frame_size_bytes
-                        if len(img_data) > max_frame_size:
-                            await safe_send_json({
-                                "error": f"Decoded frame size exceeds maximum allowed ({max_frame_size} bytes)"
-                            })
-                            continue
-
-                        nparr = np.frombuffer(img_data, np.uint8)
-                        img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
-                        if img is None:
-                            await safe_send_json({"error": "Invalid image"})
-                            continue
-
-                        valid, msg = validate_image_content(img, settings.max_frame_dimension)
-                        if not valid:
-                            await safe_send_json({"error": f"Invalid image: {msg}"})
-                            continue
-                    except Exception as e:
-                        await safe_send_json({"error": f"Could not process image: {e}"})
+                    max_frame_size = settings.max_frame_size_bytes
+                    if len(img_data) > max_frame_size:
+                        await safe_send_json({
+                            "error": f"Decoded frame size exceeds maximum allowed ({max_frame_size} bytes)"
+                        })
                         continue
 
-                    # Initialize response containers
-                    detections = []
-                    ocr_results = []
-                    scene_description = last_scene_description
-                    vlm_source = last_vlm_source
-                    vlm_fallback = last_vlm_fallback
-                    processing_failed = False
+                    nparr = np.frombuffer(img_data, np.uint8)
+                    img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+                    if img is None:
+                        await safe_send_json({"error": "Invalid image"})
+                        continue
 
-                    image_height, image_width = img.shape[:2]
+                    valid, msg = validate_image_content(img, settings.max_frame_dimension)
+                    if not valid:
+                        await safe_send_json({"error": f"Invalid image: {msg}"})
+                        continue
+                except Exception as e:
+                    await safe_send_json({"error": f"Could not process image: {e}"})
+                    continue
 
-                    # Run object detection and OCR in parallel on INFERENCE_EXECUTOR
+                # Initialize response containers
+                detections = []
+                ocr_results = last_ocr_results
+                scene_description = last_scene_description
+                vlm_source = last_vlm_source
+                vlm_fallback = last_vlm_fallback
+                processing_failed = False
+
+                image_height, image_width = img.shape[:2]
+                now_mono = time.monotonic()
+
+                # Run YOLO on every frame; run EasyOCR periodically or when forced
+                should_run_ocr = (
+                    force_describe
+                    or last_ocr_time == 0.0
+                    or (now_mono - last_ocr_time) >= ocr_min_interval_sec
+                )
+
+                if should_run_ocr:
                     det_outcome, ocr_outcome = await asyncio.gather(
                         loop.run_in_executor(INFERENCE_EXECUTOR, detection_service.detect_objects, img),
                         loop.run_in_executor(INFERENCE_EXECUTOR, ocr_service.recognize_text, img),
                         return_exceptions=True,
                     )
+                else:
+                    try:
+                        det_outcome = await loop.run_in_executor(
+                            INFERENCE_EXECUTOR, detection_service.detect_objects, img
+                        )
+                    except Exception as exc:
+                        det_outcome = exc
+                    ocr_outcome = None
 
-                    if isinstance(det_outcome, Exception):
-                        logger.error(f"Detection failed: {det_outcome}")
-                        processing_failed = True
-                    else:
-                        raw_detections = det_outcome.get('detections', [])
-                        for det in raw_detections:
-                            formatted = format_detection(det, image_width, image_height)
-                            detections.append(formatted)
+                if isinstance(det_outcome, Exception):
+                    logger.error(f"Detection failed: {det_outcome}")
+                    processing_failed = True
+                elif isinstance(det_outcome, dict):
+                    raw_detections = det_outcome.get('detections', [])
+                    for det in raw_detections:
+                        formatted = format_detection(det, image_width, image_height)
+                        detections.append(formatted)
 
+                if should_run_ocr:
                     if isinstance(ocr_outcome, Exception):
                         logger.error(f"OCR failed: {ocr_outcome}")
                         processing_failed = True
-                    else:
+                    elif isinstance(ocr_outcome, list):
                         ocr_results = ocr_outcome
+                        last_ocr_results = ocr_outcome
+                        last_ocr_time = now_mono
 
-                    # Run VLM when forced, first frame, or after throttle interval
-                    now_mono = time.monotonic()
-                    should_run_vlm = (
-                        force_describe
-                        or not last_scene_description
-                        or (now_mono - last_vlm_time) >= vlm_min_interval_sec
-                    )
+                # Run VLM when forced, first frame, or after throttle interval
+                should_run_vlm = (
+                    force_describe
+                    or not last_scene_description
+                    or (now_mono - last_vlm_time) >= vlm_min_interval_sec
+                )
 
-                    if should_run_vlm:
-                        try:
-                            vlm_result = await loop.run_in_executor(
-                                INFERENCE_EXECUTOR, vlm_service.describe_scene, img, detections
-                            )
-                            scene_description = vlm_result.get("description", "")
-                            vlm_source = vlm_result.get("source", "unknown")
-                            vlm_fallback = vlm_result.get("fallback", False)
-                            last_scene_description = scene_description
-                            last_vlm_source = vlm_source
-                            last_vlm_fallback = vlm_fallback
-                            last_vlm_time = now_mono
-                        except Exception as e:
-                            logger.error(f"VLM failed: {e}")
-                            scene_description = "Scene description temporarily unavailable"
-                            vlm_source = "error"
-                            vlm_fallback = True
-                            processing_failed = True
+                if should_run_vlm:
+                    try:
+                        vlm_result = await loop.run_in_executor(
+                            INFERENCE_EXECUTOR, vlm_service.describe_scene, img, detections
+                        )
+                        scene_description = vlm_result.get("description", "")
+                        vlm_source = vlm_result.get("source", "unknown")
+                        vlm_fallback = vlm_result.get("fallback", False)
+                        last_scene_description = scene_description
+                        last_vlm_source = vlm_source
+                        last_vlm_fallback = vlm_fallback
+                        last_vlm_time = now_mono
+                    except Exception as e:
+                        logger.error(f"VLM failed: {e}")
+                        scene_description = "Scene description temporarily unavailable"
+                        vlm_source = "error"
+                        vlm_fallback = True
+                        processing_failed = True
 
-                    # Check emergency conditions (works offline too)
-                    emergency_alerts = check_emergency_conditions(
-                        detections, emergency_state, image_width, image_height
-                    )
+                # Check emergency conditions (works offline too)
+                emergency_alerts = check_emergency_conditions(
+                    detections, emergency_state, image_width, image_height
+                )
 
-                    # Track consecutive failures for offline mode detection
-                    if processing_failed:
-                        consecutive_failures += 1
-                    else:
-                        consecutive_failures = 0
+                # Track consecutive failures for offline mode detection
+                if processing_failed:
+                    consecutive_failures += 1
+                else:
+                    consecutive_failures = 0
 
-                    # Detect offline mode (backend services failing)
-                    was_offline = offline_mode
-                    if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
-                        offline_mode = True
-                    elif consecutive_failures == 0:
-                        offline_mode = False
+                # Detect offline mode (backend services failing)
+                was_offline = offline_mode
+                if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
+                    offline_mode = True
+                elif consecutive_failures == 0:
+                    offline_mode = False
 
-                    # Notify client of mode change
-                    if offline_mode != was_offline:
-                        await safe_send_json({
-                            "type": "mode_change",
-                            "offline_mode": offline_mode,
-                            "message": (
-                                "Switched to offline mode - core safety features active"
-                                if offline_mode
-                                else "Back online - all features restored"
-                            )
-                        })
-
-                    # Compute real latency and rolling FPS
-                    latency_ms = (time.perf_counter() - process_start) * 1000.0
-                    frame_latencies.append(latency_ms)
-                    if len(frame_latencies) > 30:
-                        frame_latencies.pop(0)
-                    avg_latency_ms = sum(frame_latencies) / len(frame_latencies)
-
-                    now_ts = time.perf_counter()
-                    if last_response_time is not None and (now_ts - last_response_time) > 0:
-                        instant_fps = 1.0 / (now_ts - last_response_time)
-                        fps = min(60.0, instant_fps)
-                    else:
-                        fps = min(60.0, 1000.0 / avg_latency_ms) if avg_latency_ms > 0 else 0.0
-                    last_response_time = now_ts
-
-                    # Send back the combined results
-                    result = {
-                        "detections": detections,
-                        "ocr_results": ocr_results,
-                        "scene_description": scene_description,
-                        "vlm_source": vlm_source,
-                        "vlm_fallback": vlm_fallback,
+                # Notify client of mode change
+                if offline_mode != was_offline:
+                    await safe_send_json({
+                        "type": "mode_change",
                         "offline_mode": offline_mode,
-                        "emergency_alerts": emergency_alerts,
-                        "latency_ms": round(latency_ms, 1),
-                        "fps": round(fps, 1),
-                        "frame_width": image_width,
-                        "frame_height": image_height,
-                    }
-                    await safe_send_json(result)
-                finally:
-                    frame_queue.task_done()
+                        "message": (
+                            "Switched to offline mode - core safety features active"
+                            if offline_mode
+                            else "Back online - all features restored"
+                        )
+                    })
+
+                # Compute real latency and rolling FPS
+                latency_ms = (time.perf_counter() - process_start) * 1000.0
+                frame_latencies.append(latency_ms)
+                if len(frame_latencies) > 30:
+                    frame_latencies.pop(0)
+                avg_latency_ms = sum(frame_latencies) / len(frame_latencies)
+
+                now_ts = time.perf_counter()
+                if last_response_time is not None and (now_ts - last_response_time) > 0:
+                    instant_fps = 1.0 / (now_ts - last_response_time)
+                    fps = min(60.0, instant_fps)
+                else:
+                    fps = min(60.0, 1000.0 / avg_latency_ms) if avg_latency_ms > 0 else 0.0
+                last_response_time = now_ts
+
+                # Send back the combined results
+                result = {
+                    "detections": detections,
+                    "ocr_results": ocr_results,
+                    "scene_description": scene_description,
+                    "vlm_source": vlm_source,
+                    "vlm_fallback": vlm_fallback,
+                    "offline_mode": offline_mode,
+                    "emergency_alerts": emergency_alerts,
+                    "latency_ms": round(latency_ms, 1),
+                    "fps": round(fps, 1),
+                    "frame_width": image_width,
+                    "frame_height": image_height,
+                }
+                await safe_send_json(result)
 
             except asyncio.CancelledError:
                 break
@@ -539,9 +562,13 @@ async def websocket_endpoint(
                 await safe_send_json({"error": "Message must be a JSON object"})
                 continue
 
-            # Handle pong messages
+            # Handle ping/pong messages
             if message.get("type") == "pong":
                 await handle_pong(message)
+                continue
+            if message.get("type") == "ping":
+                last_pong_time = time.time()
+                await safe_send_json({"type": "pong", "timestamp": last_pong_time})
                 continue
 
             # Handle frame messages
@@ -559,22 +586,10 @@ async def websocket_endpoint(
                 continue
             last_frame_hash = frame_hash
 
-            # Queue frame for processing (with backpressure)
-            try:
-                # Non-blocking put with timeout - drops frame if queue full
-                await asyncio.wait_for(
-                    frame_queue.put((frame_b64, time.time(), force_describe)),
-                    timeout=0.1
-                )
-            except TimeoutError:
-                queue_full_count += 1
-                if queue_full_count % 10 == 1:  # Log every 10th drop
-                    logger.warning(f"Frame queue full, dropping frame (count: {queue_full_count})")
-                await safe_send_json({
-                    "type": "frame_dropped",
-                    "reason": "Processing backlog - frame dropped"
-                })
-                continue
+            # Latest-frame-wins replacement (preserve sticky force_describe from earlier unread slot)
+            sticky_force = force_describe or (pending_frame is not None and pending_frame[2])
+            pending_frame = (frame_b64, time.time(), sticky_force)
+            frame_ready.set()
 
     except WebSocketDisconnect:
         pass
@@ -589,12 +604,10 @@ async def websocket_endpoint(
             except (TimeoutError, asyncio.CancelledError):
                 pass
 
-        # Stop frame processor safely without deadlocking on a full queue
+        # Stop frame processor cleanly
         if 'processor_task' in locals() and processor_task and not processor_task.done():
-            try:
-                frame_queue.put_nowait(None)  # Shutdown signal
-            except asyncio.QueueFull:
-                processor_task.cancel()
+            stop_processor = True
+            frame_ready.set()
             try:
                 await asyncio.wait_for(processor_task, timeout=2.0)
             except (TimeoutError, asyncio.CancelledError):

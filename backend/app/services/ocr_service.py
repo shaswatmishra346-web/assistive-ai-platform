@@ -512,9 +512,9 @@ class OCRService:
         # Start with original confidence
         enhanced_conf = original_confidence
 
-        # Boost confidence if text was corrected and looks more plausible
+        # Boost confidence if text was corrected and looks more plausible (never lower >0.95 scores)
         if text != corrected_text and len(corrected_text) >= 2 and corrected_text.isalpha():
-            enhanced_conf = min(0.95, enhanced_conf + 0.1)
+            enhanced_conf = max(enhanced_conf, min(0.95, enhanced_conf + 0.1))
 
         # Adjust based on text length - very short or very long text might be less reliable
         text_len = len(corrected_text.strip())
@@ -527,9 +527,9 @@ class OCRService:
         elif text_len > 50:
             enhanced_conf *= 0.9  # Slightly penalize very long text (might be multiple lines merged)
 
-        # Boost for alphanumeric text (common in signs, labels, etc.)
+        # Boost for alphanumeric text (common in signs, labels, etc.; never lower >0.95 scores)
         if re.match(r'^[a-zA-Z0-9\s\-.,!?]+$', corrected_text):
-            enhanced_conf = min(0.95, enhanced_conf + 0.05)
+            enhanced_conf = max(enhanced_conf, min(0.95, enhanced_conf + 0.05))
 
         # Reduce for text with too many special characters (might be noise)
         special_char_ratio = len(re.findall(r'[^a-zA-Z0-9\s]', corrected_text)) / max(len(corrected_text), 1)

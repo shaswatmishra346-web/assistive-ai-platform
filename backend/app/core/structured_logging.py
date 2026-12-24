@@ -53,31 +53,20 @@ class CustomJsonFormatter(jsonlogger.JsonFormatter if HAS_JSON_LOGGER else Stdli
     """Custom JSON formatter with additional fields."""
 
     def add_fields(self, log_record: dict, record: logging.LogRecord, message_dict: dict) -> None:
-        # Add fields BEFORE super().add_fields() so rename_fields can find them
-        # Add timestamp
-        log_record["timestamp"] = datetime.now(UTC).isoformat().replace("+00:00", "Z")
-
-        # Add level (will be renamed to "severity" by rename_fields)
-        log_record["level"] = record.levelname
-
-        # Add logger name (will be renamed to "component" by rename_fields)
-        log_record["logger"] = record.name
-
-        # Add request ID if available
-        if hasattr(record, "request_id"):
-            log_record["request_id"] = record.request_id
-
-        # Add extra fields from record
-        for key, value in record.__dict__.items():
-            if key not in ["name", "msg", "args", "created", "filename", "funcName",
-                          "levelname", "levelno", "lineno", "module", "msecs",
-                          "message", "name", "pathname", "process", "processName",
-                          "relativeCreated", "thread", "threadName", "exc_info",
-                          "exc_text", "stack_info", "request_id"]:
-                log_record[key] = value
-
+        # Call super first so python-json-logger doesn't overwrite timestamp/severity with None
         if HAS_JSON_LOGGER:
             super().add_fields(log_record, record, message_dict)
+
+        log_record["timestamp"] = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+        log_record["severity"] = record.levelname
+        log_record["component"] = record.name
+        log_record.pop("level", None)
+        log_record.pop("levelname", None)
+        log_record.pop("logger", None)
+        log_record.pop("name", None)
+
+        if hasattr(record, "request_id"):
+            log_record["request_id"] = record.request_id
 
 
 def setup_structured_logging(
@@ -107,8 +96,7 @@ def setup_structured_logging(
     if json_format:
         if HAS_JSON_LOGGER:
             formatter = CustomJsonFormatter(
-                "%(timestamp)s %(level)s %(name)s %(message)s",
-                rename_fields={"level": "severity", "logger": "component"}
+                "%(timestamp)s %(levelname)s %(name)s %(message)s"
             )
         else:
             formatter = StdlibJsonFormatter()

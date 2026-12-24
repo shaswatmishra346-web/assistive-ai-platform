@@ -57,6 +57,8 @@ export default function AssistiveApp() {
   const reconnectAttemptRef = useRef(0)
   const alertTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastFrameTimeRef = useRef(0)
+  const frameInFlightRef = useRef(false)
+  const frameInFlightAtRef = useRef(0)
   const lastEmergencyAlertKeyRef = useRef('')
   const emergencyDebounceRef = useRef(0)
   const lastSpokenDescriptionRef = useRef('')
@@ -202,6 +204,8 @@ export default function AssistiveApp() {
     const ws = wsRef.current
     if (!ws || ws.readyState !== WebSocket.OPEN) return false
     if (base64.length > MAX_FRAME_BASE64_LENGTH) return false
+    frameInFlightRef.current = true
+    frameInFlightAtRef.current = performance.now()
     ws.send(
       JSON.stringify({
         frame: base64,
@@ -219,7 +223,11 @@ export default function AssistiveApp() {
         return false
       }
       const now = performance.now()
-      if (!forceDescribe && now - lastFrameTimeRef.current < 120) {
+      // Backpressure: wait for previous inference response (safety timeout: 6s)
+      if (!forceDescribe && frameInFlightRef.current && now - frameInFlightAtRef.current < 6000) {
+        return false
+      }
+      if (!forceDescribe && now - lastFrameTimeRef.current < 150) {
         return false
       }
       lastFrameTimeRef.current = now
@@ -248,6 +256,7 @@ export default function AssistiveApp() {
           return
         }
         if (data.type === 'pong' || data.type === 'frame_dropped') {
+          frameInFlightRef.current = false
           return
         }
 
@@ -260,11 +269,13 @@ export default function AssistiveApp() {
         }
 
         if (data.error) {
+          frameInFlightRef.current = false
           setError(data.error)
           setIsLoading(false)
           return
         }
 
+        frameInFlightRef.current = false
         setError('')
 
         if (data.detections) setDetections(data.detections)
@@ -317,6 +328,12 @@ export default function AssistiveApp() {
     [speakText, vibrateHazard]
   )
 
+  // Keep latest message handler in a ref so toggling haptics/settings never drops the socket
+  const handleWSMessageRef = useRef(handleWSMessage)
+  useEffect(() => {
+    handleWSMessageRef.current = handleWSMessage
+  }, [handleWSMessage])
+
   // Stable single WebSocket lifecycle with clean unmount cancellation
   useEffect(() => {
     isUnmountedRef.current = false
@@ -336,12 +353,13 @@ export default function AssistiveApp() {
           return
         }
         reconnectAttemptRef.current = 0
+        frameInFlightRef.current = false
         setIsConnected(true)
         setOfflineMode(false)
         setError('')
       }
 
-      ws.onmessage = handleWSMessage
+      ws.onmessage = (event) => handleWSMessageRef.current(event)
 
       ws.onerror = () => {
         if (!isUnmountedRef.current) {
@@ -351,6 +369,7 @@ export default function AssistiveApp() {
 
       ws.onclose = () => {
         if (isUnmountedRef.current) return
+        frameInFlightRef.current = false
         setIsConnected(false)
         setOfflineMode(true)
         setFps(0)
@@ -365,6 +384,7 @@ export default function AssistiveApp() {
 
     return () => {
       isUnmountedRef.current = true
+      frameInFlightRef.current = false
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current)
       if (alertTimerRef.current) clearTimeout(alertTimerRef.current)
       if (wsRef.current) {
@@ -374,7 +394,7 @@ export default function AssistiveApp() {
       }
       stopSpeaking()
     }
-  }, [handleWSMessage, stopSpeaking])
+  }, [stopSpeaking])
 
   // Frame streaming loop (~8 FPS target keeps CPU smooth & responsive)
   useEffect(() => {
