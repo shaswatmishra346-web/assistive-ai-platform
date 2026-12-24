@@ -548,10 +548,10 @@ class OCRService:
                 gray = image
 
             # Brightness (mean pixel value)
-            brightness = float(np.mean(gray))
+            brightness = float(gray.mean())
 
             # Contrast (standard deviation)
-            contrast = float(np.std(gray) / 255.0)
+            contrast = float(gray.std() / 255.0)
 
             # Noise estimation (using Laplacian variance)
             laplacian = cv2.Laplacian(gray, cv2.CV_64F)
