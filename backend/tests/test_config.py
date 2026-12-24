@@ -47,7 +47,7 @@ class TestSettings:
         assert settings.redis_host == "localhost"
         assert settings.redis_port == 6379
         assert settings.redis_db == 0
-        assert settings.redis_password == ""  # Empty string from .env
+        assert settings.redis_password in (None, "")  # None without .env, empty string from .env
         assert settings.redis_ssl is False
         assert settings.redis_default_ttl == 300
 
