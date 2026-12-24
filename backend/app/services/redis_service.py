@@ -138,7 +138,7 @@ class RedisService:
             raise last_exception
         raise redis.ConnectionError("Redis operation failed")
 
-    def _require_client(self) -> redis.Redis:
+    def _require_client(self) -> Any:
         """Return an active Redis client or raise ConnectionError."""
         if self.client is None:
             raise redis.ConnectionError("Redis client is not initialized")
