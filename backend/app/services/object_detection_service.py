@@ -123,8 +123,8 @@ class ObjectDetectionService:
             True if performance is acceptable, False otherwise
         """
         stats = self.get_performance_stats()
-        return (stats['avg_latency_ms'] <= self.max_latency_ms and
-                stats['fps'] >= self.target_fps)
+        return bool(stats['avg_latency_ms'] <= self.max_latency_ms and
+                    stats['fps'] >= self.target_fps)
 
 
 # Singleton instance for reuse with thread safety
