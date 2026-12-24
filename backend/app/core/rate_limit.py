@@ -24,7 +24,7 @@ class RateLimiter:
         else:
             self._settings = get_settings()
 
-        self._memory_store: dict[str, tuple[float, int]] = {}  # key -> (last_refill, tokens)
+        self._memory_store: dict[str, tuple[float, float]] = {}  # key -> (last_refill, tokens)
         self._redis_client = None
         self._init_redis()
 
