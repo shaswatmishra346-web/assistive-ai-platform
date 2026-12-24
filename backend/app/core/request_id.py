@@ -79,5 +79,5 @@ class WebSocketRequestIDMiddleware:
         headers = dict(websocket.scope.get("headers", []))
         header_key = self.header_name.lower().encode()
         if header_key in headers:
-            return headers[header_key].decode()
+            return str(headers[header_key].decode())
         return str(uuid.uuid4())
