@@ -138,6 +138,12 @@ class RedisService:
             raise last_exception
         raise redis.ConnectionError("Redis operation failed")
 
+    def _require_client(self) -> redis.Redis:
+        """Return an active Redis client or raise ConnectionError."""
+        if self.client is None:
+            raise redis.ConnectionError("Redis client is not initialized")
+        return self.client
+
     def _get_key(self, prefix: str, identifier: str) -> str:
         """Generate a full key with prefix"""
         return f"{prefix}{identifier}"
@@ -153,10 +159,10 @@ class RedisService:
         Returns:
             True if successful, False otherwise
         """
-        def _op():
+        def _op() -> bool:
             key = self._get_key(self.KEY_PREFIX_FRAME_HASH, frame_hash)
             ttl_val = ttl or self.default_ttl
-            return self.client.setex(key, ttl_val, "1")
+            return bool(self._require_client().setex(key, ttl_val, "1"))
 
         try:
             return self._execute_with_retry(_op)
@@ -174,9 +180,9 @@ class RedisService:
         Returns:
             True if frame was recently processed, False otherwise
         """
-        def _op():
+        def _op() -> bool:
             key = self._get_key(self.KEY_PREFIX_FRAME_HASH, frame_hash)
-            return self.client.exists(key) > 0
+            return bool(self._require_client().exists(key) > 0)
 
         try:
             return self._execute_with_retry(_op)
@@ -197,11 +203,11 @@ class RedisService:
         Returns:
             True if successful, False otherwise
         """
-        def _op():
+        def _op() -> bool:
             key = self._get_key(self.KEY_PREFIX_INFERENCE_RESULT, frame_hash)
             ttl_val = ttl or self.default_ttl
             value = json.dumps(result)
-            return self.client.setex(key, ttl_val, value)
+            return bool(self._require_client().setex(key, ttl_val, value))
 
         try:
             return self._execute_with_retry(_op)
@@ -219,12 +225,12 @@ class RedisService:
         Returns:
             Inference result dictionary or None if not found/expired
         """
-        def _op():
+        def _op() -> dict[str, Any] | None:
             key = self._get_key(self.KEY_PREFIX_INFERENCE_RESULT, frame_hash)
-            value = self.client.get(key)
+            value = self._require_client().get(key)
             if value is None:
                 return None
-            return json.loads(value)
+            return dict(json.loads(value))
 
         try:
             return self._execute_with_retry(_op)
@@ -245,11 +251,11 @@ class RedisService:
         Returns:
             True if successful, False otherwise
         """
-        def _op():
+        def _op() -> bool:
             key = self._get_key(self.KEY_PREFIX_OCR_RESULT, frame_hash)
             ttl_val = ttl or self.default_ttl
             value = json.dumps(result)
-            return self.client.setex(key, ttl_val, value)
+            return bool(self._require_client().setex(key, ttl_val, value))
 
         try:
             return self._execute_with_retry(_op)
@@ -267,12 +273,12 @@ class RedisService:
         Returns:
             OCR result dictionary or None if not found/expired
         """
-        def _op():
+        def _op() -> dict[str, Any] | None:
             key = self._get_key(self.KEY_PREFIX_OCR_RESULT, frame_hash)
-            value = self.client.get(key)
+            value = self._require_client().get(key)
             if value is None:
                 return None
-            return json.loads(value)
+            return dict(json.loads(value))
 
         try:
             return self._execute_with_retry(_op)
@@ -293,11 +299,11 @@ class RedisService:
         Returns:
             True if successful, False otherwise
         """
-        def _op():
+        def _op() -> bool:
             key = self._get_key(self.KEY_PREFIX_VLM_RESULT, frame_hash)
             ttl_val = ttl or self.default_ttl
             value = json.dumps(result)
-            return self.client.setex(key, ttl_val, value)
+            return bool(self._require_client().setex(key, ttl_val, value))
 
         try:
             return self._execute_with_retry(_op)
@@ -315,12 +321,12 @@ class RedisService:
         Returns:
             VLM result dictionary or None if not found/expired
         """
-        def _op():
+        def _op() -> dict[str, Any] | None:
             key = self._get_key(self.KEY_PREFIX_VLM_RESULT, frame_hash)
-            value = self.client.get(key)
+            value = self._require_client().get(key)
             if value is None:
                 return None
-            return json.loads(value)
+            return dict(json.loads(value))
 
         try:
             return self._execute_with_retry(_op)
@@ -341,11 +347,11 @@ class RedisService:
         Returns:
             True if successful, False otherwise
         """
-        def _op():
+        def _op() -> bool:
             key = self._get_key(self.KEY_PREFIX_SESSION_STATE, session_id)
             ttl_val = ttl or self.default_ttl
             value = json.dumps(state)
-            return self.client.setex(key, ttl_val, value)
+            return bool(self._require_client().setex(key, ttl_val, value))
 
         try:
             return self._execute_with_retry(_op)
@@ -363,12 +369,12 @@ class RedisService:
         Returns:
             Session state dictionary or None if not found/expired
         """
-        def _op():
+        def _op() -> dict[str, Any] | None:
             key = self._get_key(self.KEY_PREFIX_SESSION_STATE, session_id)
-            value = self.client.get(key)
+            value = self._require_client().get(key)
             if value is None:
                 return None
-            return json.loads(value)
+            return dict(json.loads(value))
 
         try:
             return self._execute_with_retry(_op)
@@ -386,8 +392,8 @@ class RedisService:
         Returns:
             True if successful, False otherwise
         """
-        def _op():
-            return self.client.delete(key) > 0
+        def _op() -> bool:
+            return bool(self._require_client().delete(key) > 0)
 
         try:
             return self._execute_with_retry(_op)
@@ -402,8 +408,8 @@ class RedisService:
         Returns:
             True if successful, False otherwise
         """
-        def _op():
-            self.client.flushdb()
+        def _op() -> bool:
+            self._require_client().flushdb()
             logger.warning("Redis database flushed")
             return True
 
@@ -420,8 +426,8 @@ class RedisService:
         Returns:
             Dictionary with Redis info or empty dict if not connected
         """
-        def _op():
-            info = self.client.info()
+        def _op() -> dict[str, Any]:
+            info = self._require_client().info()
             return dict(info)
 
         try:
@@ -437,8 +443,8 @@ class RedisService:
         Returns:
             True if connected and responsive, False otherwise
         """
-        def _op():
-            return self.client.ping()
+        def _op() -> bool:
+            return bool(self._require_client().ping())
 
         try:
             return self._execute_with_retry(_op)
