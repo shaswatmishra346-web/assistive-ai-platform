@@ -256,7 +256,7 @@ async def get_optional_ws_user_id(
         if payload and payload.get("type") == "access":
             user_id = payload.get("sub")
             if user_id and (token_manager is None or not token_manager.is_blacklisted(token)):
-                return user_id
+                return str(user_id)
 
     # Development fallback: generate a temporary token/user
     settings = get_settings()
