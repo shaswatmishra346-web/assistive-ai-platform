@@ -119,10 +119,21 @@ jobs:
 
       - name: Test backend image
         run: |
-          docker run --rm -d --name backend-test -p 8000:8000 -e SECRET_KEY=ci-test-secret-key-at-least-32-characters-long-0123456789abcdef -e ENVIRONMENT=development assistive-ai-backend:latest
-          sleep 10
-          curl -f http://localhost:8000/health
-          docker stop backend-test
+          docker run --rm -d --name backend-test -p 8000:8000 \
+            -e SECRET_KEY=ci-test-secret-key-at-least-32-characters-long-0123456789abcdef \
+            -e ENVIRONMENT=development \
+            -e HF_HUB_OFFLINE=1 \
+            assistive-ai-backend:latest
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:8000/health; then
+              docker stop backend-test
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs backend-test || true
+          docker stop backend-test || true
+          exit 1
 
       - name: Test frontend image
         run: |
