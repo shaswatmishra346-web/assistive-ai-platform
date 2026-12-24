@@ -47,7 +47,7 @@ def create_access_token(data: dict[str, Any], expires_delta: timedelta | None = 
         expire = datetime.now(UTC) + timedelta(minutes=settings.access_token_expire_minutes)
     to_encode.update({"exp": expire, "type": "access"})
     encoded_jwt = jwt.encode(to_encode, settings.secret_key, algorithm=settings.algorithm)
-    return encoded_jwt
+    return str(encoded_jwt)
 
 
 def create_refresh_token(data: dict[str, Any]) -> str:
@@ -56,14 +56,14 @@ def create_refresh_token(data: dict[str, Any]) -> str:
     expire = datetime.now(UTC) + timedelta(days=settings.refresh_token_expire_days)
     to_encode.update({"exp": expire, "type": "refresh"})
     encoded_jwt = jwt.encode(to_encode, settings.secret_key, algorithm=settings.algorithm)
-    return encoded_jwt
+    return str(encoded_jwt)
 
 
 def verify_token(token: str) -> dict[str, Any] | None:
     """Verify and decode a JWT token."""
     try:
         payload = jwt.decode(token, settings.secret_key, algorithms=[settings.algorithm])
-        return payload
+        return dict(payload)
     except JWTError:
         return None
 
@@ -103,7 +103,7 @@ def get_current_user_id(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    return user_id
+    return str(user_id)
 
 
 async def get_ws_user_id(
@@ -138,7 +138,7 @@ async def get_ws_user_id(
             detail="Token has been revoked",
         )
 
-    return user_id
+    return str(user_id)
 
 
 def generate_api_key() -> str:
@@ -148,12 +148,12 @@ def generate_api_key() -> str:
 
 def hash_api_key(api_key: str) -> str:
     """Hash an API key for storage using SHA-256 (no length limit)."""
-    return api_key_context.hash(api_key)
+    return str(api_key_context.hash(api_key))
 
 
 def verify_api_key(plain_key: str, hashed_key: str) -> bool:
     """Verify an API key against its hash."""
-    return api_key_context.verify(plain_key, hashed_key)
+    return bool(api_key_context.verify(plain_key, hashed_key))
 
 
 class TokenManager:
@@ -257,7 +257,7 @@ class TokenManager:
             try:
                 key = self._get_redis_key(token)
                 # Atomic check in Redis
-                return self._redis_client.exists(key) > 0
+                return bool(self._redis_client.exists(key) > 0)
             except redis.RedisError as e:
                 logger.warning(f"Redis error during blacklist check: {e}")
 
