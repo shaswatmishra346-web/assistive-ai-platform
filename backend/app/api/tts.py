@@ -15,8 +15,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-# Initialize TTS service (singleton)
-tts_service = get_tts_service()
+# Service is resolved lazily inside endpoints for clean startup and test isolation.
 
 class TTSRequest(BaseModel):
     text: str
@@ -40,6 +39,7 @@ async def speak_text(request: TTSRequest, user_id: str = Depends(get_current_use
 
     try:
         # Speak the text using the service
+        tts_service = get_tts_service()
         tts_service.speak(
             text=request.text,
             priority=request.priority,
@@ -77,6 +77,7 @@ async def speak_emergency(request: TTSRequest, user_id: str = Depends(get_curren
 
     try:
         # Speak the text as emergency (highest priority)
+        tts_service = get_tts_service()
         tts_service.speak_emergency(
             text=request.text,
             block=request.block
@@ -109,6 +110,7 @@ async def get_tts_status(user_id: str = Depends(get_current_user_id)):
     Get current TTS service status.
     """
     try:
+        tts_service = get_tts_service()
         is_speaking = tts_service.is_busy()
         queue_size = tts_service.get_queue_size()
 
@@ -127,6 +129,7 @@ async def stop_tts(user_id: str = Depends(get_current_user_id)):
     Stop the TTS service and clear the queue.
     """
     try:
+        tts_service = get_tts_service()
         tts_service.stop()
         return {
             "success": True,

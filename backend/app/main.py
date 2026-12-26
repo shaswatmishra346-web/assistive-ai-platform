@@ -100,13 +100,16 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"VLM warm-up failed: {e}")
 
-    # Initialize OCR service (loads model on first use)
-    try:
-        from .services.ocr_service import get_ocr_service
-        get_ocr_service()
-        logger.info("OCR service initialized")
-    except Exception as e:
-        logger.warning(f"OCR service initialization failed: {e}")
+    # Initialize OCR service (skip eager download when running offline)
+    if os.getenv("HF_HUB_OFFLINE") != "1":
+        try:
+            from .services.ocr_service import get_ocr_service
+            get_ocr_service()
+            logger.info("OCR service initialized")
+        except Exception as e:
+            logger.warning(f"OCR service initialization failed: {e}")
+    else:
+        logger.info("Skipping eager OCR initialization (HF_HUB_OFFLINE=1)")
 
     logger.info("Assistive AI Platform started successfully")
 
@@ -277,8 +280,8 @@ async def health_check():
     """Comprehensive health check for all services"""
     import os
 
-    from .services.object_detection_service import get_object_detection_service
-    from .services.ocr_service import get_ocr_service
+    from .services import object_detection_service as det_mod
+    from .services import ocr_service as ocr_mod
     from .services.redis_service import get_redis_service
     from .services.tts_service import get_tts_service
     from .services.vlm_service import get_vlm_service
@@ -292,23 +295,31 @@ async def health_check():
 
     overall_healthy = True
 
-    # Check Object Detection Service
+    # Check Object Detection Service (non-blocking: inspect loaded singleton)
     try:
-        detection_service = get_object_detection_service()
-        detector = detection_service.detector
-        model_loaded = detector.session is not None
-        model_path = detector.model_path
-        model_exists = os.path.exists(model_path) if model_path else False
-
-        health_status["checks"]["object_detection"] = {
-            "status": "healthy" if model_loaded and model_exists else "unhealthy",
-            "model_loaded": model_loaded,
-            "model_path": model_path,
-            "model_file_exists": model_exists,
-            "performance_ok": detection_service.is_performance_acceptable()
-        }
-        if not (model_loaded and model_exists):
+        detection_service = det_mod._detection_service
+        if detection_service is None:
+            health_status["checks"]["object_detection"] = {
+                "status": "unhealthy",
+                "model_loaded": False,
+                "note": "Object detection model not loaded yet",
+            }
             overall_healthy = False
+        else:
+            detector = detection_service.detector
+            model_loaded = detector.session is not None
+            model_path = detector.model_path
+            model_exists = os.path.exists(model_path) if model_path else False
+
+            health_status["checks"]["object_detection"] = {
+                "status": "healthy" if model_loaded and model_exists else "unhealthy",
+                "model_loaded": model_loaded,
+                "model_path": model_path,
+                "model_file_exists": model_exists,
+                "performance_ok": detection_service.is_performance_acceptable()
+            }
+            if not (model_loaded and model_exists):
+                overall_healthy = False
     except Exception as e:
         health_status["checks"]["object_detection"] = {
             "status": "unhealthy",
@@ -316,19 +327,27 @@ async def health_check():
         }
         overall_healthy = False
 
-    # Check OCR Service
+    # Check OCR Service (non-blocking: avoid triggering EasyOCR downloads on health probe)
     try:
-        ocr_service = get_ocr_service()
-        reader_loaded = ocr_service.reader is not None
-
-        health_status["checks"]["ocr"] = {
-            "status": "healthy" if reader_loaded else "unhealthy",
-            "reader_loaded": reader_loaded,
-            "languages": ocr_service.languages,
-            "gpu_enabled": ocr_service.gpu
-        }
-        if not reader_loaded:
+        ocr_service = ocr_mod._ocr_service
+        if ocr_service is None:
+            health_status["checks"]["ocr"] = {
+                "status": "unhealthy",
+                "reader_loaded": False,
+                "note": "OCR reader not initialized yet",
+            }
             overall_healthy = False
+        else:
+            reader_loaded = ocr_service.reader is not None
+
+            health_status["checks"]["ocr"] = {
+                "status": "healthy" if reader_loaded else "unhealthy",
+                "reader_loaded": reader_loaded,
+                "languages": ocr_service.languages,
+                "gpu_enabled": ocr_service.gpu
+            }
+            if not reader_loaded:
+                overall_healthy = False
     except Exception as e:
         health_status["checks"]["ocr"] = {
             "status": "unhealthy",

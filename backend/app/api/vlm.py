@@ -19,8 +19,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-# Initialize VLM service (singleton)
-vlm_service = get_vlm_service()
+# Service is resolved lazily inside endpoints for clean startup and test isolation.
 
 
 class FrameRequest(BaseModel):
@@ -67,6 +66,7 @@ async def describe_scene(request: FrameRequest, user_id: str = Depends(get_curre
             raise HTTPException(status_code=400, detail=f"Could not process image: {e}")
 
         # Generate description using VLM service (includes quality checks and fallbacks)
+        vlm_service = get_vlm_service()
         result = vlm_service.describe_scene(img)
 
         logger.info(
@@ -103,6 +103,7 @@ async def describe_scene(request: FrameRequest, user_id: str = Depends(get_curre
 async def get_vlm_status():
     """Get VLM service status and performance stats"""
     try:
+        vlm_service = get_vlm_service()
         stats = vlm_service.get_performance_stats()
         return {
             "model_loaded": vlm_service._model_loaded,
@@ -118,6 +119,7 @@ async def get_vlm_status():
 async def warmup_vlm():
     """Warm up the VLM model to reduce latency on first real request"""
     try:
+        vlm_service = get_vlm_service()
         vlm_service.warm_up()
         return {"success": True, "message": "VLM model warmed up"}
     except Exception as e:

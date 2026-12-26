@@ -24,8 +24,8 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-# Initialize object detection service (singleton)
-detection_service = get_object_detection_service()
+# Services are resolved lazily inside endpoints so startup does not fail when
+# model volumes (e.g. yolov8n.onnx) are not yet mounted.
 
 class FrameRequest(BaseModel):
     frame: str  # base64 encoded JPEG image
@@ -86,6 +86,7 @@ async def detect_objects(request: FrameRequest, user_id: str = Depends(get_curre
     start_time = time.time()
 
     # Perform detection using service
+    detection_service = get_object_detection_service()
     detection_result = detection_service.detect_objects(img_processed)
 
     # Calculate latency

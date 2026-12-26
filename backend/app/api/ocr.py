@@ -20,8 +20,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-# Initialize OCR service (singleton)
-ocr_service = get_ocr_service()
+# Service is resolved lazily inside endpoints so startup does not block on EasyOCR downloads.
 
 class FrameRequest(BaseModel):
     frame: str  # base64 encoded JPEG image
@@ -78,6 +77,7 @@ async def perform_ocr(request: FrameRequest, user_id: str = Depends(get_current_
     start_time = time.time()
 
     # Perform OCR using service
+    ocr_service = get_ocr_service()
     ocr_results = ocr_service.recognize_text(img_processed)
 
     # Calculate processing time
