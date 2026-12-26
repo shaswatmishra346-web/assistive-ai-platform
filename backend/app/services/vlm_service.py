@@ -361,9 +361,9 @@ class VLMService:
             for score in outputs.scores:
                 probs = torch.softmax(score[0], dim=-1)
                 entropy = -torch.sum(probs * torch.log(probs + 1e-10))
-                entropies.append(entropy.item())
+                entropies.append(float(entropy.item()))
 
-            return sum(entropies) / len(entropies) if entropies else 1.0
+            return float(sum(entropies) / len(entropies)) if entropies else 1.0
         except Exception:
             return 1.0
 
